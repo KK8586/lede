@@ -1,0 +1,18 @@
+SPDX-License-Identifier: GPL-3.0-only
+
+Copyright (C) 2026 LEDE FreshTomato port contributors
+
+The newly written adapter code, build scripts and tests in this project are
+free software: you can redistribute them and/or modify them under the terms
+of the GNU General Public License as published by the Free Software
+Foundation, version 3 of the License only.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+more details: https://www.gnu.org/licenses/gpl-3.0.html
+
+FreshTomato files downloaded during a build remain governed by their own
+copyright and license notices. This notice does not grant additional rights
+to the original Tomato/FreshTomato GUI. See README.md and the original
+upstream notices, including the GUI-specific permission notice.

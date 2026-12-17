@@ -1,0 +1,78 @@
+# LEDE x86_64 + FreshTomato 界面移植工程
+
+**当前是开发版，尚未完成“整套界面全部功能可用”，也尚未在 GitHub Actions 编译或在路由器实机验证。** 工程包含真实的 FreshTomato 页面导入、独立 HTTPS 管理服务、部分 UCI 配置转换和云编译流程。不能把本仓库当成已经验证可刷的成品固件。
+
+不需要在自己的电脑安装 Linux。上传本工程后，编译由 GitHub Actions 的 Ubuntu 环境完成。
+
+## 不会把 LuCI 当作后端
+
+- 基础源码默认使用 [coolsnowwolf/lede master](https://github.com/coolsnowwolf/lede)，每次手动构建获取当时的最新提交。
+- 界面来自 [FreshTomato ARM](https://github.com/FreshTomato-Project/freshtomato-arm) 的原始 `release/src-rt-6.x.4708/router/www`，不使用展示用 Emulator。
+- 在构建前移除 LuCI feed、默认 LuCI 包、依赖 LuCI 的 `default-settings`，移除 autocore 的 LuCI 文件安装，保留 autocore 的硬件脚本。
+- 其他非 LuCI 的基础包、驱动保留 LEDE 的目标默认选择；额外加入 Python 和 TLS 工具运行新界面。原来由 `luci-app-*` 间接拉入的软件服务不承诺自动保留，最终以固件 manifest 为准。
+- 从 Kconfig、固件包清单和实际生成的根目录三处检查 LuCI 残留；检查失败就停止。
+- UCI 保存直接使用系统 `uci`，状态读取 `/proc`、`ubus`、DHCP 租约文件。没有模拟 NVRAM 持久化层，没有 LuCI API 依赖。
+
+## 当前功能范围
+
+| 范围 | 当前实现 |
+| --- | --- |
+| 原版界面 | 导入页面、脚本、主题、图片；解析 104 个原始 ASP/JSX 模板，另生成上游菜单需要的广告过滤页面别名 |
+| 登录 | LAN IPv4 地址上提供 HTTPS，使用系统 root 密码；空密码时首次设置，支持更改密码、退出、会话与 CSRF 校验 |
+| 网络 | 单 WAN 的 DHCP、静态 IPv4、PPPoE；主 LAN 的 IPv4、DHCP 开关、地址池和租期；不支持从此界面新增网桥或重新分配物理网口 |
+| DHCP 绑定 | IPv4、MAC 和单个主机名；静态 ARP、IPv6 绑定尚未实现 |
+| 端口转发 | IPv4 TCP/UDP、端口范围、内部端口；源地址支持 IPv4/CIDR；已有手工 UCI 转发/绑定会拒绝覆盖 |
+| 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；日志读取；重启/关机使用原版菜单的确认操作 |
+| 诊断 | 实时网卡流量、设备表、Ping、Traceroute、WOL、Shell；命令是否可用取决于默认安装包 |
+| 尚未移植 | VPN、QoS、DDNS、NAS、流量历史、IPv6 配置、UPnP 管理、计划任务、第三方应用管理等；页面标记为只读，后端拒绝未适配设置 |
+| x86 不适用 | Broadcom 私有无线/交换芯片设置、CFE、物理 NVRAM/JFFS、GPIO 等，不模拟硬件能力 |
+
+“已经实现”表示有适配代码和本地测试，**不等于已在固件中验证**。不支持的页面用空集合初始化部分控件以便展示，不代表读到了对应 OpenWrt 服务的真实状态。移植范围和后续工作见 [PORTING.md](PORTING.md)。
+
+## 只用 GitHub 网页进行第一次构建
+
+1. 在 GitHub 新建一个你自己的空仓库，例如 `lede-freshtomato`。可以先设为私有。
+2. 解压交付的工程 ZIP，把里面的文件和目录上传到仓库根目录。根目录应该直接有 `README.md`、`package`、`scripts`、`config` 和 `.github`，不要多套一层文件夹。
+3. 确认仓库中存在 **`.github/workflows/build.yml`**。GitHub 网页拖放上传若遗漏这个目录，使用 **Add file → Create new file**，将文件名填为 `.github/workflows/build.yml`，粘贴工程中该文件的内容并提交。
+4. 打开 **Actions → Build LEDE x86_64 with FreshTomato UI → Run workflow**。分支参数保持 `master` 和 `arm-master`，即使用运行开始时的最新源码。若 Actions 页面提示启用，按 GitHub 的按钮启用。
+5. `verify` 会先下载并逐文件校验上游页面、运行测试。`firmware` 才会进行 Linux 编译、检查 LuCI 残留、用 QEMU 启动开发固件并测试 HTTPS 登录、设置密码和 UCI 保存。
+6. 全部通过后，从本次运行底部的 **Artifacts** 下载 `lede-x86_64-freshtomato-development`。失败时下载 `build-diagnostics`，可据此继续修复。
+
+仅手动 **Run workflow** 会编译完整固件。普通提交和 PR 只运行较快的代码/界面检查。上游源码变化、runner 磁盘空间及上游下载可能导致编译失败；第一次云编译需要根据真实日志继续处理，本地测试不能证明它已经可以编译。
+
+GitHub 自己的 `GITHUB_TOKEN` 只用于读公开源码，不需要配置第三方 Secret，不需要发送个人密码或 Token。私有仓库的 Actions 额度按 GitHub 账户规则计算。
+
+## 镜像与首次启动
+
+- 目标为 **x86_64 / generic**，同时生成 BIOS 和 UEFI，分别提供 ext4 和 squashfs 的组合磁盘镜像。不是 32 位 x86。
+- 内核分区 64 MiB，根分区 1024 MiB。不要用 FreshTomato 的 `.trx` 升级方式处理此固件。
+- 当前 QEMU 自动检查使用 BIOS/ext4 镜像；UEFI/squashfs 的启动仍需另行验证。
+- LAN 地址、网口默认规则跟随 LEDE，通常是 `192.168.1.1`，并非在所有网卡组合上都能保证。界面绑定 `network.lan.ipaddr`，不会监听所有 WAN 地址。
+- 登录访问 `https://LAN地址/`。首次启动生成自签证书，浏览器会提示证书未受信任；确认是自己的设备后访问。HTTP 端口只负责跳转到 HTTPS。
+- 空 root 密码时首次设置新密码，同时用于 SSH；已有 root 密码时使用已有密码登录。**本地预览的 `preview` 不是固件默认密码。**
+- 修改 LAN 地址后需要打开新地址，可能还需要重新获取电脑的 DHCP 地址。
+- 管理绑定仅支持静态 LAN IPv4。多 IPv4 地址、动态 LAN 管理地址、复杂既有网络配置尚未适配。
+
+先使用虚拟机验证。工程明确保留 SSH/控制台入口；Web 固件升级、备份恢复尚未接通，不能使用原版 Tomato 的备份文件。
+
+## 本地只读预览（可选，Windows 也能运行）
+
+电脑有 Python 3.12+ 时：
+
+```powershell
+python scripts/fetch_gui.py
+python scripts/build_gui.py
+python package/freshtomato-ui/files/server.py --demo --port 8080 --www package/freshtomato-ui/upstream-www
+```
+
+打开 `http://127.0.0.1:8080/`，密码 `preview`。预览不会调用本机系统设置、执行 Shell、重启电脑或写入路由配置。它仅在回环地址上运行。Windows 没有 `/proc`，所以系统指标显示为空或不可用。
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+构建记录包含 LEDE 提交、FreshTomato 提交、所有 feed 提交、解析后的 `.config` 与测试日志。由于 feed 默认跟随各自分支，仅固定 LEDE 提交不足以保证以后逐字节复现；请保留记录。
+
+## 原版 GUI 的许可说明
+
+FreshTomato 仓库顶层提供 GPLv3，但不少 GUI 文件同时保留 `For use with Tomato Firmware only. No part of this file may be used without permission.` 的单独声明，例如上游 `www/status-overview.asp` 和 `www/tomato.js`。这些声明没有因移植而消失。本工程保留源码中的版权声明及上游许可证，构建时记录出处；**未将该 GUI 宣称为已经获得可用于 OpenWrt 的额外授权**。如需公开分发包含原版 GUI 的成品，应先向相关权利人核实适用许可。新增适配代码的许可见 [LICENSE](LICENSE)。

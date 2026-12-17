@@ -1,0 +1,11 @@
+.tools/
+.upstream/
+build/
+lede/
+__pycache__/
+*.pyc
+*.zip
+package/freshtomato-ui/upstream-www/
+package/freshtomato-ui/upstream-license.md
+package/freshtomato-ui/upstream.json
+

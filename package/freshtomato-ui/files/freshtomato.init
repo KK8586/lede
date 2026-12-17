@@ -1,0 +1,42 @@
+#!/bin/sh /etc/rc.common
+START=95
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	local enabled port http_port certificate private_key lan_ip
+	config_load freshtomato
+	config_get_bool enabled main enabled 1
+	[ "$enabled" = 1 ] || return 0
+	config_get port main port 443
+	config_get http_port main http_port 80
+	config_get certificate main certificate /etc/freshtomato/server.crt
+	config_get private_key main private_key /etc/freshtomato/server.key
+	lan_ip="$(uci -q get network.lan.ipaddr)"
+	lan_ip="${lan_ip%%/*}"
+	[ -n "$lan_ip" ] || { logger -t freshtomato 'No static LAN address; configure network.lan.ipaddr using SSH'; return 1; }
+	if [ ! -s "$certificate" ] || [ ! -s "$private_key" ]; then
+		umask 077
+		mkdir -p /etc/freshtomato
+		openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+			-subj '/CN=OpenWrt FreshTomato UI' -addext "subjectAltName=IP:$lan_ip" \
+			-keyout "$private_key" -out "$certificate" || return 1
+	fi
+	procd_open_instance
+	procd_set_param command /usr/bin/python3 -u /usr/lib/freshtomato/server.py \
+		--bind "$lan_ip" --port "$port" --http-port "$http_port" \
+		--certificate "$certificate" --private-key "$private_key"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger freshtomato network
+}
+
+reload_service() {
+	stop
+	start
+}

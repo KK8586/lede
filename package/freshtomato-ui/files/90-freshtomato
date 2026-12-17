@@ -1,0 +1,11 @@
+#!/bin/sh
+# Keep SSH, platform networking and firewall defaults. This service owns the LAN Web ports.
+if [ -x /etc/init.d/uhttpd ]; then
+	/etc/init.d/uhttpd stop
+	/etc/init.d/uhttpd disable
+fi
+uci -q set system.@system[0].timezone='CST-8'
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q commit system
+/etc/init.d/freshtomato enable
+exit 0

@@ -1,0 +1,145 @@
+name: Build LEDE x86_64 with FreshTomato UI
+
+on:
+  workflow_dispatch:
+    inputs:
+      lede_ref:
+        description: LEDE branch, tag or commit (master = latest at run start)
+        required: true
+        default: master
+      tomato_ref:
+        description: FreshTomato ARM reference for original GUI sources
+        required: true
+        default: arm-master
+  push:
+    paths:
+      - 'package/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/build.yml'
+      - 'config/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch and prepare original GUI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOMATO_REF: ${{ inputs.tomato_ref || 'arm-master' }}
+        run: |
+          python scripts/fetch_gui.py --ref "$TOMATO_REF"
+          python scripts/build_gui.py
+      - name: Test configuration translation, authentication and templates
+        run: python -m unittest discover -s tests -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freshtomato-ui-sources
+          include-hidden-files: true
+          path: |
+            package/freshtomato-ui/upstream-www
+            package/freshtomato-ui/upstream.json
+            package/freshtomato-ui/upstream-license.md
+          retention-days: 14
+          if-no-files-found: error
+
+  firmware:
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: freshtomato-ui-sources
+          path: package/freshtomato-ui
+      - name: Install Linux build and VM tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-setuptools rsync swig unzip zlib1g-dev file wget curl \
+            libelf-dev libpython3-dev xsltproc time qemu-utils qemu-system-x86 \
+            cpio zstd p7zip-full genisoimage uuid-runtime
+          df -h "$GITHUB_WORKSPACE"
+      - name: Check out LEDE and remove LuCI defaults
+        env:
+          LEDE_REF: ${{ inputs.lede_ref }}
+        run: |
+          git init lede
+          git -C lede remote add origin https://github.com/coolsnowwolf/lede.git
+          git -C lede fetch --depth=1 origin "$LEDE_REF"
+          git -C lede checkout --detach FETCH_HEAD
+          python3 scripts/prepare_lede.py lede
+          cd lede
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          make defconfig
+          python3 ../scripts/prepare_lede.py . --check
+      - name: Download build inputs
+        working-directory: lede
+        run: make download -j8
+      - name: Compile firmware
+        working-directory: lede
+        run: |
+          set -o pipefail
+          make -j2 V=s 2>&1 | tee ../build.log
+      - name: Verify LuCI is absent from manifests and actual root filesystem
+        run: python3 scripts/audit_firmware.py lede
+      - name: Boot firmware in QEMU and verify HTTPS login and authenticated pages
+        run: python3 scripts/smoke_qemu.py lede/bin/targets/x86/64 --log build/qemu.log
+      - name: Record exact source revisions
+        run: |
+          mkdir -p build
+          git -C lede rev-parse HEAD > build/lede-revision.txt
+          git rev-parse HEAD > build/port-revision.txt
+          cp package/freshtomato-ui/upstream.json build/freshtomato-upstream.json
+          cp lede/.config build/resolved.config
+          (cd lede && ./scripts/diffconfig.sh) > build/diffconfig.txt
+          for feed in lede/feeds/*; do
+            if [ -d "$feed/.git" ]; then
+              printf '%s ' "$feed" >> build/feed-revisions.txt
+              git -C "$feed" rev-parse HEAD >> build/feed-revisions.txt
+            fi
+          done
+      - name: Upload development firmware after successful checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: lede-x86_64-freshtomato-development
+          path: |
+            lede/bin/targets/x86/64/*combined*.img.gz
+            lede/bin/targets/x86/64/*.manifest
+            lede/bin/targets/x86/64/sha256sums
+            lede/bin/targets/x86/64/profiles.json
+            build/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retain logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-diagnostics
+          path: |
+            build.log
+            build/
+            lede/logs/
+            lede/.config
+          include-hidden-files: true
+          retention-days: 14
