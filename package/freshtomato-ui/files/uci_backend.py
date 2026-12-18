@@ -154,6 +154,7 @@ SCRIPT_HOOK_PACKAGES = {"script_init": "init", "script_shut": "halt", "script_fi
                         "script_wanup": "wanup", "script_mwanup": "mwanup"}
 LOG_FIELDS = {"log_file", "log_file_size", "log_file_keep", "log_file_custom", "log_file_path",
               "log_dropdups", "log_remote", "log_remoteip", "log_remoteport", "log_min_level"}
+MAC_FIELDS = {"wan_mac"}
 # Tomato log level 1..8 (emerg..debug) -> kernel console loglevel 0..7.
 LOG_LEVELS = {"1": "0", "2": "1", "3": "2", "4": "3", "5": "4", "6": "5", "7": "6", "8": "7"}
 # Tomato's interface labels in the static route grid -> UCI logical interface.
@@ -587,6 +588,7 @@ class Backend:
                    "wan_gateway_get": gateway, "wan_ifname": wan_device, "wan_iface": wan_device,
                    "wan_ifnameX": self.get("network", "wan", "device", ""), "wan_ifnames": wan_device,
                    "wan_hwaddr": read_text("/sys/class/net/" + wan_device + "/address").strip(),
+                   "wan_mac": read_text("/sys/class/net/" + wan_device + "/address").strip(),
                    "wan_dns": self.get("network", "wan", "dns"), "wan_dns_auto": self.get("network", "wan", "peerdns", "1"),
                    "wan_run_mtu": self.get("network", "wan", "mtu", "1500"),
                    "wan_mtu": self.get("network", "wan", "mtu", "1500"),
@@ -733,7 +735,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1118,6 +1120,27 @@ class Backend:
                         else:
                             delete("freshtomato", "scripts", field)
                 script_plan = scripts
+            if MAC_FIELDS & changes.keys():
+                # Wireless MACs never reach us on x86; only the WAN override is meaningful.
+                for field in ("wl0_hwaddr", "wl1_hwaddr", "wl2_hwaddr"):
+                    if nv.get(field) and field in changes:
+                        raise Unsupported("此目标没有无线接口，不能设置无线 MAC")
+                want = (nv.get("wan_mac") or "").strip()
+                device_section = "wan"
+                device = self.get("network", "wan", "device", "")
+                for name, data in self.sections("network", "device"):
+                    if data.get("name") == device:
+                        device_section = name
+                if want and want.lower() != scalar(nv.get("wan_hwaddr", "")).lower():
+                    if not re.fullmatch(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}", want):
+                        raise ValueError("MAC 地址格式不正确")
+                    if int(want[:2], 16) & 1:
+                        raise ValueError("不能使用组播 MAC 地址")
+                    setopt("network", device_section, "macaddr", want.lower())
+                elif not want:
+                    delete("network", device_section, "macaddr")
+                else:
+                    delete("network", device_section, "macaddr")
             if LOG_FIELDS & changes.keys():
                 for field in ("log_file_custom", "log_file_path", "log_dropdups", "log_events", "log_mark",
                               "log_in", "log_out", "log_limit", "log_wm", "log_wmip", "webmon_bkp",

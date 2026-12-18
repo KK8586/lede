@@ -32,6 +32,8 @@ DDNS 将 Tomato 的 `ddnsxN` 打包串（7 段 `<` 分隔）拆解为 `/etc/conf
 
 日志设置写入 `/etc/config/system`：`log_file` 控制是否写入 `/var/log/messages`，`log_size` 为轮转大小（KB），远程日志写 `log_ip`/`log_port`/`log_proto=udp`，最低级别按 Tomato 1..8 映射到 `conloglevel` 0..7。连接日志（`log_in`/`log_out`/`log_limit`）、Web Monitor、自定义日志路径、dropdups 与日志标记没有等价实现，勾选时整次拒绝。
 
+WAN MAC 页面只支持修改 `wan_mac`：写入承载 WAN 的 `config device` 节（`macaddr`），空值删除该选项。校验 6 组十六进制并以最低位判断单播；无线 MAC 与“恢复出厂 MAC”不适用。改 MAC 需要重启相关设备，页面自身已有确认提示。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

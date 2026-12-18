@@ -345,6 +345,25 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["log_remoteip"], "log.example")
 
 
+    def test_wan_mac_override_writes_device_section(self):
+        script, packages = self.script({"wan_mac": "AA:BB:CC:DD:EE:01"})
+        self.assertIn("set network.wan.macaddr='aa:bb:cc:dd:ee:01'", script)
+        self.assertEqual(packages, {"network"})
+
+    def test_wan_mac_rejects_multicast(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"wan_mac": "01:bb:cc:dd:ee:01"})
+        self.assertFalse(self.uci.calls)
+        with self.assertRaises(ValueError):
+            self.backend.save({"wan_mac": "zz:bb:cc:dd:ee:01"})
+        self.assertFalse(self.uci.calls)
+
+    def test_wan_mac_export_is_the_current_runtime_address(self):
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["wan_mac"], nv["wan_hwaddr"])
+
+
 class SchedulerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
