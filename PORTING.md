@@ -18,6 +18,8 @@
 
 `admin-sched.asp` 的计划任务配置存入 `/etc/config/freshtomato` 的 `schedule` 节（多行命令转义为单行 UCI 值）；保存前完整校验时间、星期、命令长度和 crontab 标记。自定义命令以 0600 权限写入 `/etc/freshtomato/schedules/cN.sh`，在 `/etc/crontabs/root` 的 `freshtomato-ui scheduler` 标记块内生成条目，保留块外手工 cron 行，并重启 cron 服务。重连任务执行 `ifdown wan; sleep 2; ifup wan`；重启任务执行 `/sbin/reboot`。该功能尚未在固件中运行验证。
 
+`files/zh-cn.js` 是简体中文运行时翻译层，由 `template.py` 注入每个 `.asp` 页面的 `<head>`（同时把 `<html lang>` 改为 `zh-CN`），由 `server.py` 在登录后提供 `/zh-cn.js`。词典为英文原文到简体中文的对象字面量，覆盖菜单、页面标题、字段标签、选项、按钮、状态提示、帮助段落和对话框文本；翻译保留首尾空白与占位符，跳过 `script`/`style`/`code`/`pre`/`textarea` 的正文，但会翻译 `textarea` 的 `placeholder`。`MutationObserver` 处理之后动态插入的节点与属性，`alert`/`confirm`/`prompt` 被包装为自动翻译。`upstream-www` 下的上游文件保持逐字节一致。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

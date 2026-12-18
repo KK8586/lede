@@ -267,8 +267,28 @@ class TemplateTests(unittest.TestCase):
                 if name.endswith(".asp"):
                     self.assertIn("FreshTomato", page)
                     self.assertIn("移植状态", page)
+                    self.assertIn('<html lang="zh-CN">', page)
+                    self.assertIn('<script src="/zh-cn.js"></script>', page)
         scheduler = self.renderer.render("admin-sched.asp", "test-csrf")
         self.assertIn('name="ft-port-mode" content="partial"', scheduler)
+
+    def test_chinese_localization_dictionary_is_valid(self):
+        script = (ROOT / "package/freshtomato-ui/files/zh-cn.js").read_text(encoding="utf-8")
+        match = re.search(r"var DICT = (\{.*?\});\s*\n\s*var hasOwn", script, re.S)
+        self.assertIsNotNone(match)
+        dictionary = json.loads(match[1])
+        self.assertGreater(len(dictionary), 500)
+        self.assertEqual(dictionary["Router Name"], "路由器名称")
+        self.assertEqual(dictionary["Save"], "保存")
+        self.assertEqual(dictionary["Status"], "状态")
+        for key, value in dictionary.items():
+            with self.subTest(key=key):
+                self.assertIsInstance(key, str)
+                self.assertIsInstance(value, str)
+                self.assertTrue(key and value.strip())
+                self.assertNotIn("</script", value.lower())
+                self.assertNotIn("__DICT__", value)
+        self.assertIn("MutationObserver", script)
 
     def test_unknown_template_function_does_not_execute(self):
         with self.assertRaises(ValueError):
@@ -359,6 +379,15 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertIn('name="ft-port-mode" content="partial"', page)
         self.assertIn("sch_c1_cmd", page)
+
+    def test_chinese_localization_script_is_served_after_login(self):
+        self.login()
+        with self.opener.open(self.base + "/zh-cn.js") as response:
+            script = response.read().decode()
+            self.assertEqual(response.status, 200)
+            self.assertIn("application/javascript", response.headers["Content-Type"])
+            self.assertIn("var DICT = {", script)
+            self.assertIn("MutationObserver", script)
 
 
 class BuildTests(unittest.TestCase):

@@ -231,7 +231,8 @@ class Renderer:
         rendered = re.sub(r"<%([\s\S]*?)%>", replace, source)
         if path.endswith(".asp"):
             supported = path in self.SAFE_PAGES
-            rendered = rendered.replace("</head>", '<meta name="ft-port-mode" content="' + ("partial" if supported else "readonly") + '"></head>')
+            rendered = re.sub(r'(<html\b[^>]*\blang=")[^"]*(")', r'\1zh-CN\2', rendered, count=1)
+            rendered = rendered.replace("</head>", '<meta name="ft-port-mode" content="' + ("partial" if supported else "readonly") + '"><script src="/zh-cn.js"></script></head>', 1)
             notice = "开发移植版 · " + ("此页面的部分功能已接通，详见移植状态。" if supported else "此页面后端尚未移植；仅供查看，不能应用配置。")
             banner = '<div style="padding:12px;background:#fff2c6;color:#402d00;border:1px solid #dec36b">' + notice + ' <a href="/port-status.asp">移植状态</a> · <a href="/account.asp">管理密码</a> · <a href="/logout">退出</a></div>'
             rendered = re.sub(r'(<td\b[^>]*\bid="content"[^>]*>)', lambda m: m[0] + banner, rendered, count=1)

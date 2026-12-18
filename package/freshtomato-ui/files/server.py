@@ -246,6 +246,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/login", self.cookie("", expire=True))
         if path == "/":
             return self.redirect("/status-overview.asp")
+        if path == "/zh-cn.js":
+            return self.respond(Path(__file__).with_name("zh-cn.js").read_bytes(), content_type="application/javascript; charset=utf-8")
         if path == "/reboot.asp":
             return self.respond(document("正在重启", '<p>请等待约一分钟后重新登录。</p><a href="/login">返回登录</a><meta http-equiv="refresh" content="60;url=/login">'))
         if path in {"/basic.asp", "/admin.asp", "/status.asp", "/forward.asp"}:
