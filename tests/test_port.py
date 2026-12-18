@@ -478,6 +478,53 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_bwlimit_writes_rules_and_script(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"bwl_enable": "1", "bwl_lan_enable": "1", "bwl_lan1_enable": "0",
+                          "bwl_lan2_enable": "0", "bwl_lan3_enable": "0",
+                          "bwl_rules": "1<192.168.1.50<2048<4096<1024<2048<2<0<0<kid"})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set freshtomato.bwlimit=bwlimit", script)
+            self.assertIn("set freshtomato.bwlimit.enabled='1'", script)
+            sh = (root / "etc/freshtomato/bwlimit.sh").read_text(encoding="utf-8")
+            self.assertIn("tc qdisc add dev", sh)
+            self.assertIn("htb rate 2048kbit ceil 4096kbit", sh)
+            self.assertIn("htb rate 1024kbit ceil 2048kbit", sh)
+            self.assertIn("192.168.1.50/32", sh)
+            uci.config["freshtomato"] = {"bwlimit": {".type": "bwlimit", "enabled": "1", "lan_enable": "1",
+                                                     "rule0": encode_value("1<192.168.1.50<2048<4096<1024<2048<2<0<0<kid>")}}
+            backend.refresh()
+            backend.save({"bwl_enable": "0", "bwl_lan_enable": "1", "bwl_lan1_enable": "0",
+                          "bwl_lan2_enable": "0", "bwl_lan3_enable": "0", "bwl_rules": ""})
+            sh = (root / "etc/freshtomato/bwlimit.sh").read_text(encoding="utf-8")
+            self.assertIn("cleanup", sh)
+            self.assertNotIn("htb rate 2048kbit", sh)
+
+    def test_bwlimit_rejects_connection_limits_and_other_bridges(self):
+        with self.assertRaises(Unsupported):
+            self.backend.save({"bwl_enable": "1", "bwl_lan_enable": "1", "bwl_lan1_enable": "0",
+                               "bwl_lan2_enable": "0", "bwl_lan3_enable": "0",
+                               "bwl_rules": "1<192.168.1.50<2048<4096<1024<2048<2<5<0<kid"})
+        self.assertFalse(self.uci.calls)
+        with self.assertRaises(Unsupported):
+            self.backend.save({"bwl_enable": "1", "bwl_lan_enable": "1", "bwl_lan1_enable": "1",
+                               "bwl_lan2_enable": "0", "bwl_lan3_enable": "0",
+                               "bwl_rules": "1<192.168.1.50<2048<4096<1024<2048<2<0<0<kid"})
+        self.assertFalse(self.uci.calls)
+
+    def test_bwlimit_state_is_exported_back_to_the_page(self):
+        self.uci.config["freshtomato"] = {"bwlimit": {".type": "bwlimit", "enabled": "1", "lan_enable": "1",
+                                                     "rule0": encode_value("1<192.168.1.50<2048<4096<1024<2048<2<0<0<kid>")}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["bwl_enable"], "1")
+        self.assertTrue(nv["bwl_rules"].startswith("1<192.168.1.50<2048"))
+
     def test_firewall_ping_policy_and_syncookies(self):
         import tempfile as _tempfile
         with _tempfile.TemporaryDirectory() as temp:

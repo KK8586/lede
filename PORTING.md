@@ -46,6 +46,8 @@ IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `netw
 
 UPnP 活动端口列表由 `/upnp.cgi` 提供：读取 `/var/run/miniupnpd.leases`（或 `/tmp` 下的同名文件），按 `proto ext_port client int_port [timestamp] desc` 格式化后作为 `s:mupnp_data` 返回；`port.js` 中的 `upnp.start()` 每 5 秒轮询并用页面原生的 `refresh()` 重绘表格。租约文件不存在时返回空串，页面显示空表。
 
+带宽限制把网格（`启用<目标<下行速率<下行上限<上行速率<上行上限<优先级<TCP<TCP/UDP<描述`）存入 `/etc/config/freshtomato` 的 `bwlimit` 节（每条规则一个转义后的 `ruleN`），并生成 `/etc/freshtomato/bwlimit.sh`：在 `br-lan` 上建立 HTB 根类，在 `ifb-bwl` 上建立上行根类，用 `iptables -t mangle` 的 `FTBWL` 链按目标打 fwmark，再由 `tc filter ... fw` 分到各自的类；`freshtomato.init` 启动时执行 `bwlimit.sh apply`。只支持 LAN0，IP 范围、每规则 TCP/UDP 连接数上限与其他桥都整次拒绝。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

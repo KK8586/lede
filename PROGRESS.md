@@ -18,6 +18,7 @@
 | `advanced-routing.asp` | 已完成 | `network` 的 `ft_route_N` |
 | `advanced-mac.asp` | 部分 | WAN 设备 `macaddr` |
 | `advanced-firewall.asp` | 部分 | WAN Ping 策略、TCP SYN cookies；其余选项拒绝 |
+| `bwlimit.asp` | 部分 | `freshtomato.bwlimit` + `/etc/freshtomato/bwlimit.sh`（HTB/ifb/fwmark，仅 LAN0） |
 | `restrict.asp` / `restrict-edit.asp` | 部分 | `firewall` 的 `ft_rrule_K_N`（按 MAC/IP、协议、时间窗） |
 | `nas-samba.asp` | 部分 | `samba4` 全局节与 `ft_share_N` |
 | `admin-sched.asp` | 已完成 | `freshtomato.schedule` + `/etc/crontabs/root` 托管块 + `schedules/*.sh` |
@@ -31,7 +32,7 @@
 
 ## 仍为只读（后端未接通）
 
-VPN（OpenVPN/PPTP/Tinc/WireGuard）、QoS、IP 流量历史、带宽限制、端口触发、NAS 的媒体/FTP/BitTorrent/NFS/UPS、TomatoAnon、无线相关（本目标无 Broadcom 无线）、HTTPS/SSH 管理入口调整、固件升级与配置恢复。
+VPN（OpenVPN/PPTP/Tinc/WireGuard）、QoS、IP 流量历史、端口触发、NAS 的媒体/FTP/BitTorrent/NFS/UPS、TomatoAnon、无线相关（本目标无 Broadcom 无线）、HTTPS/SSH 管理入口调整、固件升级与配置恢复。
 
 这些页面的保存按钮会被拦截并提示“此页面后端尚未移植”；后端对未适配字段整次拒绝，不会只保存一部分。
 

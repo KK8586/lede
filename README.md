@@ -35,11 +35,11 @@
 | 配置备份下载 | 登录后访问 `/cfg/<名称>` 或 `/config-backup.tar.gz` 下载 `/etc/config` 与 `/etc/freshtomato` 的 gzip 包；只读预览拒绝导出。备份包的恢复尚未接通（页面仍为只读） |
 | 高级防火墙 | “阻止 WAN Ping”写为一条 `firewall` rule（`ft_allow_ping`，`icmp echo-request` → `ACCEPT`）；TCP SYN cookies 写入 `/etc/sysctl.d/10-freshtomato.conf` 并立即生效。ICMP 限速、组播、Udpxy、WAN DHCP 直通、黑洞路由、DSCP 修复、SNAT/严格输入策略仍拒绝 |
 | UPnP 活动端口 | `/upnp.cgi` 读取 `miniupnpd` 租约文件并按页面期望格式返回；页面每 5 秒轮询一次。没有 `miniupnpd` 时列表为空 |
+| 带宽限制 | 规则的启用/目标/下行速率与上限/上行速率与上限写入 `freshtomato.bwlimit`，并生成 `/etc/freshtomato/bwlimit.sh`（HTB + ifb + fwmark）；只支持 LAN0，IP 范围与每规则 TCP/UDP 连接数限制拒绝 |
 | 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；计划任务（写入 root crontab 的托管块，保留其他手工任务，自定义命令存为 `/etc/freshtomato/schedules/cN.sh`）；日志读取；重启/关机使用原版菜单的确认操作 |
 | 诊断 | 实时网卡流量、设备表、Ping、Traceroute、WOL、Shell；命令是否可用取决于默认安装包 |
 | 简体中文界面 | 登录后由 `/zh-cn.js` 在浏览器中把原版英文界面翻译为简体中文：约 2500 条词条，覆盖菜单、页面标题、表单标签、选项、按钮、提示与说明文本；WAN、LAN、DHCP、DNS 等专用名词保留英文。不修改上游页面源码，因此仍可逐文件核对来源 |
 | 尚未移植 | VPN、QoS、流量历史、端口触发、备份恢复/升级、无线、HTTPS/SSH 管理入口调整、组播/Udpxy |
-
 移植进度速查见 [PROGRESS.md](PROGRESS.md)。
 | x86 不适用 | Broadcom 私有无线/交换芯片设置、CFE、物理 NVRAM/JFFS、GPIO 等，不模拟硬件能力 |
 
