@@ -30,6 +30,8 @@ DDNS 将 Tomato 的 `ddnsxN` 打包串（7 段 `<` 分隔）拆解为 `/etc/conf
 
 系统脚本保存到 `/etc/freshtomato/scripts/{init,shutdown,firewall,wanup,mwanup}.sh`（0700，原子写入），脚本正文同时以转义形式存入 `/etc/config/freshtomato` 的 `scripts` 节，因此备份配置即可带走脚本。`firewall.sh` 由 `/etc/firewall.user` 引用，`wanup.sh` 由 `/etc/hotplug.d/iface/99-freshtomato-wanup` 在 `ifup` 时调用。保存前检查 UTF-8 字节上限（防火墙 8192，其余 4096）、NUL 字符；存在 `sh` 时先做语法检查，语法错误不写入。该功能等于把 root 代码执行交给管理员，与已有 Shell 页面一致。
 
+日志设置写入 `/etc/config/system`：`log_file` 控制是否写入 `/var/log/messages`，`log_size` 为轮转大小（KB），远程日志写 `log_ip`/`log_port`/`log_proto=udp`，最低级别按 Tomato 1..8 映射到 `conloglevel` 0..7。连接日志（`log_in`/`log_out`/`log_limit`）、Web Monitor、自定义日志路径、dropdups 与日志标记没有等价实现，勾选时整次拒绝。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

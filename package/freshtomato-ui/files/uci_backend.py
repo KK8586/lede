@@ -152,6 +152,10 @@ SCRIPT_LIMITS = {"script_fire": 8192}
 SCRIPT_DEFAULT_LIMIT = 4096
 SCRIPT_HOOK_PACKAGES = {"script_init": "init", "script_shut": "halt", "script_fire": "firewall",
                         "script_wanup": "wanup", "script_mwanup": "mwanup"}
+LOG_FIELDS = {"log_file", "log_file_size", "log_file_keep", "log_file_custom", "log_file_path",
+              "log_dropdups", "log_remote", "log_remoteip", "log_remoteport", "log_min_level"}
+# Tomato log level 1..8 (emerg..debug) -> kernel console loglevel 0..7.
+LOG_LEVELS = {"1": "0", "2": "1", "3": "2", "4": "3", "5": "4", "6": "5", "7": "6", "8": "7"}
 # Tomato's interface labels in the static route grid -> UCI logical interface.
 ROUTE_IFACES = {"LAN0": "lan", "LAN1": "lan1", "LAN2": "lan2", "LAN3": "lan3",
                 "WAN0": "wan", "WAN1": "wan2", "WAN2": "wan3", "WAN3": "wan4"}
@@ -689,6 +693,26 @@ class Backend:
         scripts = self.config.get("freshtomato", {}).get("scripts", {})
         for field in SCRIPT_FIELDS:
             nv[field] = decode_value(scalar(scripts.get(field, ""))) if scripts.get(field) else ""
+        system_section = self.first("system", "system") or "@system[0]"
+        log_file = self.get("system", system_section, "log_file", "0")
+        log_size = self.get("system", system_section, "log_size", "64")
+        try:
+            keep = max(1, min(99, int(int(log_size) // 50)))
+        except ValueError:
+            keep = 1
+        nv.update({"log_file": "1" if log_file not in {"", "0"} else "0",
+                   "log_file_size": log_size if log_size not in {"", "0"} else "50",
+                   "log_file_keep": str(keep),
+                   "log_file_custom": "0", "log_file_path": "",
+                   "log_dropdups": "0",
+                   "log_remote": "1" if self.get("system", system_section, "log_ip") else "0",
+                   "log_remoteip": self.get("system", system_section, "log_ip"),
+                   "log_remoteport": self.get("system", system_section, "log_port", "514"),
+                   "log_min_level": "6",
+                   "log_mark": "0", "log_in": "0", "log_out": "0", "log_limit": "0",
+                   "log_events": "", "log_wm": "0", "log_wmip": "",
+                   "webmon_bkp": "0", "webmon_shrink": "0", "log_wmdmax": "0", "log_wmsmax": "0",
+                   "log_wmtype": "0", "webmon_dir": ""})
         for key, value in self.scheduler_state().items():
             nv["sch_" + key] = value
         return nv
@@ -709,7 +733,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -732,6 +756,7 @@ class Backend:
                 packages.add(package)
 
             system = self.first("system", "system")
+            system_section = system or "@system[0]"
             dnsmasq = self.first("dhcp", "dnsmasq")
             if "router_name" in changes:
                 if not nv["router_name"]:
@@ -1093,6 +1118,33 @@ class Backend:
                         else:
                             delete("freshtomato", "scripts", field)
                 script_plan = scripts
+            if LOG_FIELDS & changes.keys():
+                for field in ("log_file_custom", "log_file_path", "log_dropdups", "log_events", "log_mark",
+                              "log_in", "log_out", "log_limit", "log_wm", "log_wmip", "webmon_bkp",
+                              "webmon_shrink"):
+                    if field in nv and nv[field] not in {"", "0"} and field in changes:
+                        raise Unsupported("日志选项尚未移植：" + field)
+                filename = "1" if nv.get("log_file", "0") == "1" else "0"
+                size = int(integer(nv.get("log_file_size", "50"), 16, 1024))
+                setopt("system", system_section, "log_file", filename)
+                if filename == "1":
+                    setopt("system", system_section, "log_size", str(size))
+                if nv.get("log_remote", "0") == "1":
+                    host = nv.get("log_remoteip", "").strip()
+                    if not host:
+                        raise ValueError("启用远程日志时必须填写主机地址")
+                    if not re.fullmatch(r"[A-Za-z0-9_.:%-]{1,64}", host):
+                        raise ValueError("远程日志主机格式不正确")
+                    setopt("system", system_section, "log_ip", host)
+                    setopt("system", system_section, "log_port", integer(nv.get("log_remoteport", "514"), 1, 65535))
+                    setopt("system", system_section, "log_proto", "udp")
+                else:
+                    delete("system", system_section, "log_ip")
+                    delete("system", system_section, "log_port")
+                level = LOG_LEVELS.get(nv.get("log_min_level", "6"))
+                if level is None:
+                    raise ValueError("日志级别不正确")
+                setopt("system", system_section, "conloglevel", level)
             if SCHEDULE_FIELDS & changes.keys():
                 schedule_state = {key: nv.get("sch_" + key, "") for key in SCHEDULE_KEYS}
                 schedule_state.update({key + "_cmd": nv.get("sch_" + key + "_cmd", "") for key in COMMAND_KEYS})

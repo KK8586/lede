@@ -310,6 +310,41 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["script_init"], "")
 
 
+    def test_logging_writes_system_uci(self):
+        script, packages = self.script({"log_file": "1", "log_file_size": "64", "log_file_keep": "1",
+                                        "log_file_custom": "0", "log_file_path": "", "log_dropdups": "0",
+                                        "log_remote": "1", "log_remoteip": "syslog.example", "log_remoteport": "514",
+                                        "log_min_level": "6"})
+        self.assertIn("set system.@system[0].log_file='1'", script)
+        self.assertIn("set system.@system[0].log_size='64'", script)
+        self.assertIn("set system.@system[0].log_ip='syslog.example'", script)
+        self.assertIn("set system.@system[0].log_port='514'", script)
+        self.assertIn("set system.@system[0].log_proto='udp'", script)
+        self.assertIn("set system.@system[0].conloglevel='5'", script)
+        self.assertEqual(packages, {"system"})
+
+    def test_logging_remote_without_host_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"log_file": "1", "log_file_size": "64", "log_remote": "1", "log_remoteip": ""})
+        self.assertFalse(self.uci.calls)
+
+    def test_logging_rejects_unported_options_before_uci(self):
+        with self.assertRaises(Unsupported):
+            self.backend.save({"log_file": "1", "log_file_size": "64", "log_in": "1"})
+        self.assertFalse(self.uci.calls)
+
+    def test_logging_state_is_exported_back_to_the_page(self):
+        self.uci.config["system"]["@system[0]"].update({"log_file": "1", "log_size": "100",
+                                                       "log_ip": "log.example", "log_port": "514"})
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["log_file"], "1")
+        self.assertEqual(nv["log_file_size"], "100")
+        self.assertEqual(nv["log_file_keep"], "2")
+        self.assertEqual(nv["log_remote"], "1")
+        self.assertEqual(nv["log_remoteip"], "log.example")
+
+
 class SchedulerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
