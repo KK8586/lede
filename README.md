@@ -32,6 +32,7 @@
 | Samba 文件共享 | 共享表写入 `/etc/config/samba4`（`ft_share_N`，名称/路径/只读/隐藏/描述）；`smbd_enable` 映射到 `enabled`，`smbd_ifnames` 映射到 `interface`，协议版本映射到 `server_min_protocol`；无账号的“需要认证”模式、自动共享 USB 分区与自定义配置拒绝保存 |
 | IPv6 | 支持“DHCPv6 带前缀委派”和“静态 IPv6”：写入 `network.wan6`（`dhcpv6`/`static`、`reqprefix`、`ip6addr`/`ip6gw`、`dns`）与 LAN 的 RA/DHCPv6/NDP 开关；6to4、6in4、6rd、6rd-pd、手动配置、自定义 DUID/IA、仅请求 PD 等仍拒绝 |
 | 访问限制 | 每个 `rruleN` 拆成多条 `firewall` rule（`ft_rrule_K_N`，`src lan`、`dest wan`、`REJECT`），按 MAC/IP 目标与协议/端口生成，时间窗用 `start_time`/`stop_time`，跨午夜拆成两段；HTTP 关键字、ActiveX/Flash/Java、IPP2P/Layer7 与排除列表拒绝保存 |
+| 配置备份下载 | 登录后访问 `/cfg/<名称>` 或 `/config-backup.tar.gz` 下载 `/etc/config` 与 `/etc/freshtomato` 的 gzip 包；只读预览拒绝导出。备份包的恢复尚未接通（页面仍为只读） |
 | 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；计划任务（写入 root crontab 的托管块，保留其他手工任务，自定义命令存为 `/etc/freshtomato/schedules/cN.sh`）；日志读取；重启/关机使用原版菜单的确认操作 |
 | 诊断 | 实时网卡流量、设备表、Ping、Traceroute、WOL、Shell；命令是否可用取决于默认安装包 |
 | 简体中文界面 | 登录后由 `/zh-cn.js` 在浏览器中把原版英文界面翻译为简体中文：约 2500 条词条，覆盖菜单、页面标题、表单标签、选项、按钮、提示与说明文本；WAN、LAN、DHCP、DNS 等专用名词保留英文。不修改上游页面源码，因此仍可逐文件核对来源 |

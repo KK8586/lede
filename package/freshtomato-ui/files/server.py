@@ -248,6 +248,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/status-overview.asp")
         if path == "/zh-cn.js":
             return self.respond(Path(__file__).with_name("zh-cn.js").read_bytes(), content_type="application/javascript; charset=utf-8")
+        if path.startswith("/cfg/") or path == "/config-backup.tar.gz":
+            if self.app.demo:
+                return self.respond("只读预览不会导出配置", 403, "text/plain; charset=utf-8")
+            name = path[len("/cfg/"):] if path.startswith("/cfg/") else "freshtomato-backup"
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+                return self.respond("Not found", 404, "text/plain")
+            import datetime as _dt
+            self.backend.refresh()
+            with self.app.backend.lock:
+                from uci_backend import config_backup
+                payload = config_backup(self.app.backend.root)
+            return self.respond(payload, content_type="application/gzip", headers={
+                "Content-Disposition": 'attachment; filename="' + name + '-' +
+                _dt.datetime.now().strftime("%Y%m%d") + '.tar.gz"'})
         if path == "/reboot.asp":
             return self.respond(document("正在重启", '<p>请等待约一分钟后重新登录。</p><a href="/login">返回登录</a><meta http-equiv="refresh" content="60;url=/login">'))
         if path in {"/basic.asp", "/admin.asp", "/status.asp", "/forward.asp"}:

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from server import App, Handler, LimitedServer
 from template import Renderer, js
 from uci_backend import (Backend, CRON_BEGIN, CRON_END, DEMO, Unsupported, decode_value, encode_value,
-                         parse_export, q)
+                         parse_export, q, config_backup, restore_config)
 from prepare_lede import prepare, check_config
 from audit_firmware import audit
 
@@ -445,6 +445,38 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["ipv6_service"], "native-pd")
         self.assertEqual(nv["ipv6_dns"], "2001:4860:4860::8888")
         self.assertEqual(nv["ipv6_vlan"], "1")
+
+    def test_config_backup_roundtrip_and_path_traversal_guard(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "etc/config").mkdir(parents=True)
+            (root / "etc/config/network").write_text("package network\n", encoding="utf-8")
+            (root / "etc/freshtomato").mkdir(parents=True)
+            (root / "etc/freshtomato/state").write_text("x", encoding="utf-8")
+            payload = config_backup(root)
+            self.assertGreater(len(payload), 10)
+            with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
+                names = sorted(info.name for info in archive.getmembers())
+            self.assertEqual(names, ["etc/config/network", "etc/freshtomato/state"])
+            target = Path(tempfile.mkdtemp())
+            try:
+                written = restore_config(target, payload)
+                self.assertIn("etc/config/network", written)
+                self.assertEqual((target / "etc/config/network").read_text(encoding="utf-8"),
+                                 "package network\n")
+            finally:
+                import shutil
+                shutil.rmtree(target)
+            bad = io.BytesIO()
+            with tarfile.open(fileobj=bad, mode="w:gz") as archive:
+                info = tarfile.TarInfo("etc/passwd")
+                data = b"x"
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            with self.assertRaises(Unsupported):
+                restore_config(Path(temp), bad.getvalue())
 
     def test_samba_shares_write_samba4_sections(self):
         script, packages = self.script({"smbd_enable": "1", "smbd_user": "", "smbd_passwd": "",

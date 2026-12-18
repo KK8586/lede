@@ -265,6 +265,77 @@ def parse_rrule(value):
             "targets": targets, "entries": entries, "desc": desc[:64]}
 
 
+CONFIG_BACKUP_DIRS = ("etc/config", "etc/freshtomato")
+
+
+def config_backup(root, include=None):
+    """Build a tar.gz of the managed configuration directories."""
+    import io
+    import tarfile
+    buffer = io.BytesIO()
+    root = Path(root)
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for relative in CONFIG_BACKUP_DIRS:
+            base = root / relative
+            if not base.is_dir():
+                continue
+            for path in sorted(base.rglob("*")):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                name = str(path.relative_to(root)).replace("\\", "/")
+                info = archive.gettarinfo(str(path), name)
+                info.uid = info.gid = 0
+                info.uname = info.gname = "root"
+                info.mode = 0o600
+                with path.open("rb") as handle:
+                    archive.addfile(info, handle)
+    return buffer.getvalue()
+
+
+def restore_config(root, archive_bytes):
+    """Validate and apply a configuration archive produced by config_backup."""
+    import io
+    import tarfile
+    root = Path(root)
+    members = []
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
+        for info in archive.getmembers():
+            if info.isdir():
+                continue
+            if not info.isfile():
+                raise ValueError("备份包包含不支持的文件类型")
+            name = info.name.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise ValueError("备份包包含非法路径")
+            if not any(name == d or name.startswith(d + "/") for d in CONFIG_BACKUP_DIRS):
+                raise Unsupported("备份包包含管理范围之外的文件：" + name)
+            if info.size > 512 * 1024:
+                raise ValueError("备份包成员过大：" + name)
+            members.append(info)
+        if not members:
+            raise ValueError("备份包为空")
+        if len(members) > 512:
+            raise ValueError("备份包成员过多")
+        staged = []
+        for info in members:
+            handle = archive.extractfile(info)
+            if handle is None:
+                raise ValueError("无法读取备份包成员")
+            data = handle.read()
+            if len(data) > 512 * 1024:
+                raise ValueError("备份包成员过大")
+            staged.append((info.name.replace("\\", "/"), data))
+    written = []
+    for name, data in staged:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.read_bytes() == data:
+            continue
+        atomic_write(target, data, 0o600)
+        written.append(name)
+    return written
+
+
 def scripts_plan(root, scripts):
     """Materialize user scripts plus the hook files that run them.
 

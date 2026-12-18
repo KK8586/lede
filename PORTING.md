@@ -40,6 +40,8 @@ IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `netw
 
 访问限制把每条形如 `enabled|begin|end|days|targets|rules|http|httpmask|desc` 的 `rruleN` 解析后展开为多条 `firewall` rule：每个 MAC/IP 目标 × 每个协议/端口条目 × 每个时间窗各生成一条 `ft_rrule_K_N`，`src lan`、`dest wan`、`target REJECT`，`weekdays` 与 `start_time`/`stop_time` 控制生效时间；开始时间大于结束时间时拆成“当天到 23:59”和“00:00 到次日结束”两段。HTTP 关键字、ActiveX/Flash/Java 过滤、IPP2P/Layer7 与 `!` 排除列表没有等价实现，出现时整次拒绝。由于防火墙规则是“阻止指定目标”，语义与 Tomato 的“仅允许这些目标”相反时（排除列表）无法表达，这也是拒绝排除列表的原因。
 
+配置备份下载由 `server.py` 的 `/cfg/<名称>` 与 `/config-backup.tar.gz` 提供：`uci_backend.config_backup()` 把 `etc/config` 与 `etc/freshtomato` 打包成 gzip tar（成员权限 0600、属主 root），使用 `Content-Disposition: attachment` 返回。`restore_config()` 已实现成员白名单、路径穿越检查、大小与数量上限以及原子写入，但还没有接入上传路由，页面保持只读，避免上传任意文件；接入前需要 multipart 解析与上传体积限制。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |
