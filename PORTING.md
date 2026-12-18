@@ -16,6 +16,8 @@
 
 `port.js` 适配原版表单提交、网桥名称差异和错误显示。未适配设置会整次拒绝，不能先保存一半。服务重载失败在系统日志记录，不会回滚已经写入的 UCI 文件。
 
+`admin-sched.asp` 的计划任务配置存入 `/etc/config/freshtomato` 的 `schedule` 节（多行命令转义为单行 UCI 值）；保存前完整校验时间、星期、命令长度和 crontab 标记。自定义命令以 0600 权限写入 `/etc/freshtomato/schedules/cN.sh`，在 `/etc/crontabs/root` 的 `freshtomato-ui scheduler` 标记块内生成条目，保留块外手工 cron 行，并重启 cron 服务。重连任务执行 `ifdown wan; sleep 2; ifup wan`；重启任务执行 `/sbin/reboot`。该功能尚未在固件中运行验证。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

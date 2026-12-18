@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT / "package/freshtomato-ui/files"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from server import App, Handler, LimitedServer
 from template import Renderer, js
-from uci_backend import Backend, DEMO, Unsupported, parse_export, q
+from uci_backend import (Backend, CRON_BEGIN, CRON_END, DEMO, Unsupported, decode_value, encode_value,
+                         parse_export, q)
 from prepare_lede import prepare, check_config
 from audit_firmware import audit
 
@@ -128,6 +129,119 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(packages, {"system"})
 
 
+class SchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.cron = self.root / "etc/crontabs/root"
+        self.cron.parent.mkdir(parents=True)
+        self.cron.write_text("0 4 * * * echo manual\n", encoding="utf-8")
+        self.uci = RecordingUci()
+        self.backend = Backend(uci=self.uci, root=self.root)
+        self.backend.interface_status = lambda name: {}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def set_uci_schedule(self, schedule):
+        self.uci.config.setdefault("freshtomato", {})["schedule"] = dict({".type": "schedule"}, **schedule)
+        self.backend.refresh()
+
+    def test_scheduler_writes_uci_marked_crontab_and_scripts(self):
+        command = "echo 'hello' && printf '%s\\n' done\r\nreboot\r\n"
+        packages, address = self.backend.save({
+            "sch_rboot": "1,210,127",
+            "sch_rcon": "1,-720,62",
+            "sch_c1": "1,-15,31",
+            "sch_c1_cmd": command,
+            "sch_c2": "0,-30,127",
+            "sch_c2_cmd": "echo disabled",
+            "sch_c3": "1,0,0",
+            "sch_c3_cmd": "logger midnight",
+        })
+        self.assertEqual(packages, {"freshtomato"})
+        self.assertEqual(address, "192.168.1.1")
+        script = "\n".join(self.uci.calls[-1][0])
+        self.assertIn("set freshtomato.schedule=schedule", script)
+        self.assertIn("set freshtomato.schedule.rboot='1,210,127'", script)
+        self.assertIn("set freshtomato.schedule.c1='1,-15,31'", script)
+        self.assertIn("set freshtomato.schedule.c1_cmd=", script)
+        self.assertIn("\\n", script)
+        self.assertTrue(all("\x00" not in line for line in script.splitlines()))
+        cron = self.cron.read_text(encoding="utf-8")
+        self.assertIn("0 4 * * * echo manual\n", cron)
+        for line in (
+            "30 3 * * * /sbin/reboot",
+            "*/720 * * * 1,2,3,4,5 /sbin/ifdown wan; sleep 2; /sbin/ifup wan",
+            "*/15 * * * 0,1,2,3,4 /bin/sh /etc/freshtomato/schedules/c1.sh",
+            "0 0 * * * /bin/sh /etc/freshtomato/schedules/c3.sh",
+        ):
+            self.assertIn(line + "\n", cron)
+        self.assertNotIn("c2.sh", cron)
+        self.assertNotIn("disabled", cron)
+        self.assertIn(CRON_BEGIN, cron)
+        self.assertIn(CRON_END, cron)
+        schedules = self.root / "etc/freshtomato/schedules"
+        normalized = command.replace("\r\n", "\n")
+        self.assertEqual((schedules / "c1.sh").read_bytes(), normalized.encode("utf-8"))
+        self.assertNotIn(b"\r", (schedules / "c1.sh").read_bytes())
+        self.assertEqual((schedules / "c3.sh").read_text(encoding="utf-8"), "logger midnight")
+        self.assertEqual((schedules / "c2.sh").read_text(encoding="utf-8"), "echo disabled")
+
+    def test_scheduler_disable_removes_block_and_script_but_keeps_manual_cron(self):
+        self.backend.save({"sch_c1": "1,15,127", "sch_c1_cmd": "echo hi"})
+        self.assertIn(CRON_BEGIN, self.cron.read_text(encoding="utf-8"))
+        self.set_uci_schedule({"c1": "1,15,127", "c1_cmd": encode_value("echo hi")})
+        self.backend.save({"sch_c1": "0,15,127", "sch_c1_cmd": ""})
+        self.assertEqual(self.cron.read_text(encoding="utf-8"), "0 4 * * * echo manual\n")
+        self.assertFalse((self.root / "etc/freshtomato/schedules/c1.sh").exists())
+
+    def test_scheduler_validation_aborts_before_uci_and_preserves_crontab(self):
+        before = self.cron.read_text(encoding="utf-8")
+        cases = [
+            ({"sch_c1": "1,1440,127", "sch_c1_cmd": "echo x"}, "时间"),
+            ({"sch_rboot": "1,-30,127"}, "间隔"),
+            ({"sch_c1": "1,-15,127", "sch_c1_cmd": ""}, "必须填写命令"),
+            ({"sch_c1": "1,-15,127", "sch_c1_cmd": "x" * 2049}, "2048"),
+            ({"sch_c1": "1,-15,128", "sch_c1_cmd": "echo x"}, "星期"),
+            ({"sch_c1": "1,-15,127", "sch_c1_cmd": "echo\x00x"}, "NUL"),
+            ({"sch_c2": "not-a-schedule"}, "格式"),
+        ]
+        for fields, message in cases:
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.backend.save(fields)
+                self.assertFalse(self.uci.calls)
+                self.assertEqual(self.cron.read_text(encoding="utf-8"), before)
+                self.assertFalse((self.root / "etc/freshtomato/schedules").exists())
+
+    def test_scheduler_rejects_broken_managed_block_before_uci(self):
+        broken = "# >>> freshtomato-ui scheduler >>>\n30 3 * * * /sbin/reboot\n"
+        self.cron.write_text(broken, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "标记不完整"):
+            self.backend.save({"sch_rboot": "1,180,127"})
+        self.assertFalse(self.uci.calls)
+        self.assertEqual(self.cron.read_text(encoding="utf-8"), broken)
+
+    def test_scheduler_value_encoding_roundtrips_single_line_uci(self):
+        command = "echo 'a/b' \"x\" \\ $(id)\nline2\ttab\r\n中文\x01"
+        encoded = encode_value(command)
+        self.assertFalse(any(ord(c) < 32 or ord(c) == 127 for c in encoded))
+        self.assertEqual(decode_value(encoded), command)
+        export = "package freshtomato\nconfig schedule 'schedule'\n option c1_cmd " + q(encoded) + "\n"
+        parsed = parse_export(export)
+        self.assertEqual(decode_value(parsed["freshtomato"]["schedule"]["c1_cmd"]), command)
+        with self.assertRaises(ValueError):
+            decode_value("bad\\q")
+
+    def test_scheduler_nvram_reads_schedule_and_decodes_command(self):
+        self.set_uci_schedule({"rboot": "1,180,127", "c1": "1,-5,127", "c1_cmd": encode_value("echo hi\necho bye")})
+        nv = self.backend.nvram()
+        self.assertEqual(nv["sch_rboot"], "1,180,127")
+        self.assertEqual(nv["sch_c1"], "1,-5,127")
+        self.assertEqual(nv["sch_c1_cmd"], "echo hi\necho bye")
+
+
 class TemplateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -153,6 +267,8 @@ class TemplateTests(unittest.TestCase):
                 if name.endswith(".asp"):
                     self.assertIn("FreshTomato", page)
                     self.assertIn("移植状态", page)
+        scheduler = self.renderer.render("admin-sched.asp", "test-csrf")
+        self.assertIn('name="ft-port-mode" content="partial"', scheduler)
 
     def test_unknown_template_function_does_not_execute(self):
         with self.assertRaises(ValueError):
@@ -235,6 +351,14 @@ class HttpTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.opener.open(self.base + "/" + endpoint, urllib.parse.urlencode(fields).encode())
             self.assertEqual(error.exception.code, 422)
+
+    def test_scheduler_page_is_served_as_writable_partial_page(self):
+        self.login()
+        with self.opener.open(self.base + "/admin-sched.asp") as response:
+            page = response.read().decode()
+        self.assertEqual(response.status, 200)
+        self.assertIn('name="ft-port-mode" content="partial"', page)
+        self.assertIn("sch_c1_cmd", page)
 
 
 class BuildTests(unittest.TestCase):

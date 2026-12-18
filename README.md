@@ -22,12 +22,12 @@
 | 网络 | 单 WAN 的 DHCP、静态 IPv4、PPPoE；主 LAN 的 IPv4、DHCP 开关、地址池和租期；不支持从此界面新增网桥或重新分配物理网口 |
 | DHCP 绑定 | IPv4、MAC 和单个主机名；静态 ARP、IPv6 绑定尚未实现 |
 | 端口转发 | IPv4 TCP/UDP、端口范围、内部端口；源地址支持 IPv4/CIDR；已有手工 UCI 转发/绑定会拒绝覆盖 |
-| 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；日志读取；重启/关机使用原版菜单的确认操作 |
+| 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；计划任务（写入 root crontab 的托管块，保留其他手工任务，自定义命令存为 `/etc/freshtomato/schedules/cN.sh`）；日志读取；重启/关机使用原版菜单的确认操作 |
 | 诊断 | 实时网卡流量、设备表、Ping、Traceroute、WOL、Shell；命令是否可用取决于默认安装包 |
-| 尚未移植 | VPN、QoS、DDNS、NAS、流量历史、IPv6 配置、UPnP 管理、计划任务、第三方应用管理等；页面标记为只读，后端拒绝未适配设置 |
+| 尚未移植 | VPN、QoS、DDNS、NAS、流量历史、IPv6 配置、UPnP 管理、第三方应用管理等；页面标记为只读，后端拒绝未适配设置 |
 | x86 不适用 | Broadcom 私有无线/交换芯片设置、CFE、物理 NVRAM/JFFS、GPIO 等，不模拟硬件能力 |
 
-“已经实现”表示有适配代码和本地测试，**不等于已在固件中验证**。不支持的页面用空集合初始化部分控件以便展示，不代表读到了对应 OpenWrt 服务的真实状态。移植范围和后续工作见 [PORTING.md](PORTING.md)。
+“已经实现”表示有适配代码和本地测试，**不等于已在固件中验证**。不支持的页面用空集合初始化部分控件以便展示，不代表读到了对应 OpenWrt 服务的真实状态。计划任务中的“重连”映射为 `ifdown wan; sleep 2; ifup wan`，依赖系统 `/etc/init.d/cron`；升级或恢复系统配置后，服务启动时会重新生成 crontab 托管块。移植范围和后续工作见 [PORTING.md](PORTING.md)。
 
 ## 只用 GitHub 网页进行第一次构建
 

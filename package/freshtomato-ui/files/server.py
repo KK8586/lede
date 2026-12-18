@@ -251,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/basic.asp", "/admin.asp", "/status.asp", "/forward.asp"}:
             return self.redirect({"/basic.asp": "/basic-ident.asp", "/admin.asp": "/port-status.asp", "/status.asp": "/status-overview.asp", "/forward.asp": "/forward-basic.asp"}[path])
         if path == "/port-status.asp":
-            return self.respond(document("移植状态 · 开发版", '<p class="notice">此工程尚未完成整套功能移植，未通过路由器实机验证。请先在虚拟机测试。</p><table><tr><th>功能</th><th>状态</th></tr><tr><td>FreshTomato 原始界面与主题资源</td><td>从记录的上游提交导入；保留完整菜单</td></tr><tr><td>登录、管理密码、主机名、WAN DHCP/静态/PPPoE、LAN IPv4/DHCP 地址池、IPv4 DHCP 绑定、IPv4 端口转发、NTP</td><td>已编写 OpenWrt 适配，需要固件运行验证</td></tr><tr><td>系统状态、设备列表、实时接口流量、日志、Ping、路由追踪、WOL、Shell</td><td>读取 OpenWrt 数据或调用本机工具；依赖实际安装的命令</td></tr><tr><td>VPN、QoS、NAS、DDNS、流量历史、IPv6 设置、UPnP 管理、计划任务、网络应用</td><td>尚未移植，不能应用配置；OpenWrt 原有服务可通过 SSH 管理</td></tr><tr><td>Broadcom 无线、交换芯片、CFE、NVRAM/JFFS</td><td>通用 x86 不支持；硬件状态不模拟</td></tr><tr><td>LuCI</td><td>构建时移除选择与安装入口，并检查根文件系统</td></tr></table><p><a href="/status-overview.asp">返回原版界面</a> · <a href="/account.asp">修改 root 密码</a></p>'))
+            return self.respond(document("移植状态 · 开发版", '<p class="notice">此工程尚未完成整套功能移植，未通过路由器实机验证。请先在虚拟机测试。</p><table><tr><th>功能</th><th>状态</th></tr><tr><td>FreshTomato 原始界面与主题资源</td><td>从记录的上游提交导入；保留完整菜单</td></tr><tr><td>登录、管理密码、主机名、WAN DHCP/静态/PPPoE、LAN IPv4/DHCP 地址池、IPv4 DHCP 绑定、IPv4 端口转发、NTP、计划任务</td><td>已编写 OpenWrt 适配，需要固件运行验证</td></tr><tr><td>系统状态、设备列表、实时接口流量、日志、Ping、路由追踪、WOL、Shell</td><td>读取 OpenWrt 数据或调用本机工具；依赖实际安装的命令</td></tr><tr><td>VPN、QoS、DDNS、NAS、流量历史、IPv6 设置、UPnP 管理、网络应用</td><td>尚未移植，不能应用配置；OpenWrt 原有服务可通过 SSH 管理</td></tr><tr><td>Broadcom 无线、交换芯片、CFE、NVRAM/JFFS</td><td>通用 x86 不支持；硬件状态不模拟</td></tr><tr><td>LuCI</td><td>构建时移除选择与安装入口，并检查根文件系统</td></tr></table><p><a href="/status-overview.asp">返回原版界面</a> · <a href="/account.asp">修改 root 密码</a></p>'))
         if path in {"/account.asp", "/admin-access.asp"}:
             body = '<p>修改系统 root 密码，同时更改 SSH 登录密码。</p><form action="/account" method="post"><input type="hidden" name="_http_id" value="' + session["csrf"] + '"><label>当前密码<br><input type="password" name="current" required autocomplete="current-password"></label><label>新密码<br><input type="password" name="password" minlength="8" required autocomplete="new-password"></label><label>确认新密码<br><input type="password" name="confirm" required autocomplete="new-password"></label><button>保存密码</button></form>'
             return self.respond(document("管理密码", body))
@@ -457,6 +457,11 @@ def main():
         parser.error("HTTPS certificate and private key required")
     logging.basicConfig(level=logging.INFO)
     app = App(args.www, args.demo)
+    if not args.demo:
+        try:
+            app.backend.sync_scheduler()
+        except Exception:
+            LOG.exception("Could not synchronize scheduled tasks")
     server = LimitedServer((args.bind, args.port), Handler)
     server.app = app
     if not args.demo:

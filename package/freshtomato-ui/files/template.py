@@ -46,7 +46,7 @@ def duration(seconds):
 
 
 class Renderer:
-    SAFE_PAGES = {"status-overview.asp", "status-devices.asp", "status-log.asp", "bwm-realtime.asp", "basic-ident.asp", "basic-network.asp", "basic-time.asp", "basic-static.asp", "forward-basic.asp", "tools-shell.asp", "tools-ping.asp", "tools-trace.asp", "tools-wol.asp", "about.asp"}
+    SAFE_PAGES = {"status-overview.asp", "status-devices.asp", "status-log.asp", "bwm-realtime.asp", "basic-ident.asp", "basic-network.asp", "basic-time.asp", "basic-static.asp", "forward-basic.asp", "tools-shell.asp", "tools-ping.asp", "tools-trace.asp", "tools-wol.asp", "about.asp", "admin-sched.asp"}
     def __init__(self, backend, www):
         self.backend = backend
         self.www = Path(www)

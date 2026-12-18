@@ -64,6 +64,147 @@ def q(value):
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+def encode_value(text):
+    """Store arbitrary multi-line script text in a single safe UCI option."""
+    result = []
+    for char in text:
+        code = ord(char)
+        if char == "\\":
+            result.append("\\\\")
+        elif char == "\n":
+            result.append("\\n")
+        elif char == "\r":
+            result.append("\\r")
+        elif char == "\t":
+            result.append("\\t")
+        elif code < 32 or code == 127:
+            result.append("\\x%02x" % code)
+        else:
+            result.append(char)
+    return "".join(result)
+
+
+def decode_value(text):
+    result = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char != "\\":
+            result.append(char)
+            index += 1
+            continue
+        if index + 1 >= len(text):
+            raise ValueError("配置值转义不完整")
+        escaped = text[index + 1]
+        if escaped == "\\":
+            result.append("\\")
+            index += 2
+        elif escaped == "n":
+            result.append("\n")
+            index += 2
+        elif escaped == "r":
+            result.append("\r")
+            index += 2
+        elif escaped == "t":
+            result.append("\t")
+            index += 2
+        elif escaped == "x" and re.fullmatch(r"[0-9A-Fa-f]{2}", text[index + 2:index + 4]):
+            result.append(chr(int(text[index + 2:index + 4], 16)))
+            index += 4
+        else:
+            raise ValueError("配置值包含未知转义")
+    return "".join(result)
+
+
+SCHEDULE_KEYS = ("rboot", "rcon", "c1", "c2", "c3", "c4", "c5")
+COMMAND_KEYS = ("c1", "c2", "c3", "c4", "c5")
+SCHEDULE_FIELDS = {f"sch_{key}" for key in SCHEDULE_KEYS} | {f"sch_{key}_cmd" for key in COMMAND_KEYS}
+FIXED_SCHEDULE_COMMANDS = {
+    "rboot": "/sbin/reboot",
+    "rcon": "/sbin/ifdown wan; sleep 2; /sbin/ifup wan",
+}
+CRON_BEGIN = "# >>> freshtomato-ui scheduler >>>"
+CRON_END = "# <<< freshtomato-ui scheduler <<<"
+
+
+def parse_schedule(value, minimum_interval=1):
+    """Parse Tomato's sch_* value: enabled,time-or-minus-interval,day-mask."""
+    if not value:
+        return 0, 0, 0
+    match = re.fullmatch(r"([01]),(-?\d+),(\d+)", value)
+    if not match:
+        raise ValueError("计划任务格式不正确")
+    enabled, minutes, days = (int(part) for part in match.groups())
+    if not 0 <= days <= 127:
+        raise ValueError("计划任务星期超出范围")
+    if minutes < 0:
+        if not minimum_interval <= -minutes <= 86400:
+            raise ValueError(f"计划任务间隔必须在 {minimum_interval} 到 86400 分钟之间")
+    elif not 0 <= minutes <= 1439:
+        raise ValueError("计划任务时间必须在 00:00 到 23:59 之间")
+    return enabled, minutes, days
+
+
+def cron_line(key, value, command):
+    enabled, minutes, days = parse_schedule(value, 60 if key in FIXED_SCHEDULE_COMMANDS else 1)
+    if not enabled:
+        return None
+    dow = "*" if days in (0, 127) else ",".join(str(day) for day in range(7) if days & (1 << day))
+    if minutes < 0:
+        minute_field, hour_field = "*/" + str(-minutes), "*"
+    else:
+        minute_field, hour_field = str(minutes % 60), str(minutes // 60)
+    return f"{minute_field} {hour_field} * * {dow} {command}"
+
+
+def strip_cron_block(text):
+    result = []
+    inside = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped == CRON_BEGIN:
+            if inside:
+                raise ValueError("crontab 中的计划任务开始标记重复")
+            inside = True
+            continue
+        if stripped == CRON_END:
+            if not inside:
+                raise ValueError("crontab 中的计划任务结束标记不匹配")
+            inside = False
+            continue
+        if not inside:
+            result.append(line)
+    if inside:
+        raise ValueError("crontab 中的计划任务标记不完整")
+    while result and result[-1].strip() == "":
+        result.pop()
+    return "".join(result)
+
+
+def build_crontab(existing, entries):
+    base = strip_cron_block(existing)
+    if not entries:
+        return base
+    if base and not base.endswith("\n"):
+        base += "\n"
+    return base + CRON_BEGIN + "\n" + "".join(line + "\n" for line in entries) + CRON_END + "\n"
+
+
+def atomic_write(path, data, mode=0o600):
+    path = Path(path)
+    fd, name = tempfile.mkstemp(prefix=".ft-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(name, mode)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
 def integer(value, minimum=0, maximum=65535):
     if not re.fullmatch(r"-?\d{1,10}", str(value)) or not minimum <= int(value) <= maximum:
         raise ValueError(f"数值必须在 {minimum} 到 {maximum} 之间")
@@ -186,10 +327,11 @@ config defaults
 
 
 class Backend:
-    def __init__(self, defaults=None, uci=None, demo=False):
+    def __init__(self, defaults=None, uci=None, demo=False, root="/"):
         self.defaults = defaults or {}
         self.uci = uci or Uci()
         self.demo = demo
+        self.root = Path(root)
         self.lock = threading.RLock()
         self.config = parse_export(DEMO) if demo else self.uci.load()
         self.status_cache = {}
@@ -198,6 +340,68 @@ class Backend:
         self.status_cache = {}
         if not self.demo:
             self.config = self.uci.load()
+
+    def scheduler_state(self):
+        schedule = self.config.get("freshtomato", {}).get("schedule", {})
+        state = {key: scalar(schedule.get(key, "")) for key in SCHEDULE_KEYS}
+        for key in COMMAND_KEYS:
+            state[key + "_cmd"] = decode_value(scalar(schedule.get(key + "_cmd", "")))
+        return state
+
+    def plan_scheduler(self, state=None):
+        if self.demo:
+            return None
+        state = state or self.scheduler_state()
+        scripts = {}
+        entries = []
+        for key in SCHEDULE_KEYS:
+            value = state.get(key, "")
+            parse_schedule(value, 60 if key in FIXED_SCHEDULE_COMMANDS else 1)
+            if key in COMMAND_KEYS:
+                command = state.get(key + "_cmd", "")
+                if len(command) > 2048:
+                    raise ValueError("计划任务命令不能超过 2048 个字符")
+                if "\x00" in command:
+                    raise ValueError("计划任务命令不能包含 NUL 字符")
+                enabled = parse_schedule(value)[0]
+                if enabled and not command:
+                    raise ValueError("启用的自定义计划任务必须填写命令")
+                scripts[key] = command
+                cron_command = "/bin/sh /etc/freshtomato/schedules/" + key + ".sh"
+            else:
+                cron_command = FIXED_SCHEDULE_COMMANDS[key]
+            line = cron_line(key, value, cron_command)
+            if line:
+                entries.append(line)
+        cron_path = self.root / "etc/crontabs/root"
+        existing = read_text(cron_path)
+        return {"scripts": scripts, "crontab": build_crontab(existing, entries), "existing": existing,
+                "cron_path": cron_path}
+
+    def write_scheduler_plan(self, plan):
+        if self.demo or plan is None:
+            return
+        schedules_dir = self.root / "etc/freshtomato/schedules"
+        if any(plan["scripts"].values()):
+            schedules_dir.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(schedules_dir, 0o700)
+        for key, command in plan["scripts"].items():
+            path = schedules_dir / (key + ".sh")
+            if command:
+                data = command.encode("utf-8")
+                if not path.exists() or path.read_bytes() != data:
+                    atomic_write(path, data, 0o600)
+            elif path.exists():
+                path.unlink()
+        if plan["crontab"] != plan["existing"]:
+            plan["cron_path"].parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(plan["cron_path"], plan["crontab"].encode("utf-8"), 0o600)
+
+    def sync_scheduler(self, state=None):
+        if self.demo:
+            return
+        self.write_scheduler_plan(self.plan_scheduler(state))
 
     def sections(self, package, kind):
         return [(name, data) for name, data in self.config.get(package, {}).items() if data.get(".type") == kind]
@@ -313,6 +517,8 @@ class Backend:
                                        scalar(rule.get("src_ip", "")), scalar(rule.get("src_dport", "")).replace("-", ":"),
                                        scalar(rule.get("dest_port", "")), scalar(rule.get("dest_ip", "")), scalar(rule.get("name", ""))]))
         nv["portforward"] = ">".join(forwards) + (">" if forwards else "")
+        for key, value in self.scheduler_state().items():
+            nv["sch_" + key] = value
         return nv
 
     def save(self, fields):
@@ -320,13 +526,18 @@ class Backend:
             raise Unsupported("这是本地只读预览，配置不会写入计算机")
         with self.lock:
             self.refresh()
+            fields = dict(fields)
+            for key in COMMAND_KEYS:
+                field = "sch_" + key + "_cmd"
+                if field in fields:
+                    fields[field] = str(fields[field]).replace("\r\n", "\n").replace("\r", "\n")
             current = self.nvram()
             changes = {k: v for k, v in fields.items() if not k.startswith("_") and v != current.get(k, "")}
             simple = {"router_name", "wan_hostname", "wan_domain", "wan_proto", "wan_ipaddr", "wan_netmask",
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"}
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -499,8 +710,35 @@ class Backend:
                                        "dest_ip": address, "name": name}.items():
                         if value:
                             setopt("firewall", section, key, value)
+            schedule_plan = None
+            if SCHEDULE_FIELDS & changes.keys():
+                schedule_state = {key: nv.get("sch_" + key, "") for key in SCHEDULE_KEYS}
+                schedule_state.update({key + "_cmd": nv.get("sch_" + key + "_cmd", "") for key in COMMAND_KEYS})
+                for key in SCHEDULE_KEYS:
+                    parse_schedule(schedule_state[key], 60 if key in FIXED_SCHEDULE_COMMANDS else 1)
+                for key in COMMAND_KEYS:
+                    command = schedule_state[key + "_cmd"]
+                    if len(command) > 2048:
+                        raise ValueError("计划任务命令不能超过 2048 个字符")
+                    if "\x00" in command:
+                        raise ValueError("计划任务命令不能包含 NUL 字符")
+                    if parse_schedule(schedule_state[key])[0] and not command:
+                        raise ValueError("启用的自定义计划任务必须填写命令")
+                # Validate crontab markers and prepare all generated files before any UCI commit.
+                schedule_plan = self.plan_scheduler(schedule_state)
+                if "schedule" not in self.config.get("freshtomato", {}):
+                    commands.append("set freshtomato.schedule=schedule")
+                    packages.add("freshtomato")
+                for key in SCHEDULE_KEYS:
+                    if "sch_" + key in changes:
+                        setopt("freshtomato", "schedule", key, schedule_state[key])
+                for key in COMMAND_KEYS:
+                    if "sch_" + key + "_cmd" in changes:
+                        setopt("freshtomato", "schedule", key + "_cmd", encode_value(schedule_state[key + "_cmd"]))
             self.uci.apply(commands, packages)
             self.refresh()
+            if schedule_plan is not None:
+                self.write_scheduler_plan(schedule_plan)
             return packages, nv["lan_ipaddr"]
 
     def reload_services(self, packages):
@@ -512,3 +750,6 @@ class Backend:
         if "network" in packages:
             # Let the success response finish before the LAN address/listener changes.
             subprocess.Popen(["/etc/init.d/freshtomato", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if "freshtomato" in packages and Path("/etc/init.d/cron").exists():
+            run(["/etc/init.d/cron", "enable"], timeout=20)
+            run(["/etc/init.d/cron", "restart"], timeout=20)
