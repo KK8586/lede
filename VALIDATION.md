@@ -2,7 +2,7 @@
 
 日期：2026-12-19。环境：Windows，Python 3.12.10。
 
-- 65 项 Python 单元/HTTP 测试通过，覆盖 UCI 转换、完整校验后保存、错误拒绝、已有手工配置保护、登录与 CSRF、预览不写系统、LuCI 移除入口、模板解析、计划任务、简体中文界面、DMZ、UPnP、DDNS、静态路由、系统脚本、日志设置、WAN MAC、Samba 和 IPv6。
+- 69 项 Python 单元/HTTP 测试通过，覆盖 UCI 转换、完整校验后保存、错误拒绝、已有手工配置保护、登录与 CSRF、预览不写系统、LuCI 移除入口、模板解析、计划任务、简体中文界面、DMZ、UPnP、DDNS、静态路由、系统脚本、日志设置、WAN MAC、Samba、IPv6 和访问限制。
 - 计划任务：验证保存时生成单行转义 UCI 命令、标记块 crontab、保留块外手工任务、0600 脚本文件、CRLF 归一化、禁用后清理与保留手工 cron、各类非法输入在调用 UCI 前拒绝，以及损坏的 crontab 标记在写入前拒绝；HTTP 测试确认原版计划任务页面以可写适配模式返回。
 - 简体中文界面：测试校验注入的 `<script src="/zh-cn.js">`、`<html lang="zh-CN">`、登录后可读取 `/zh-cn.js`（`application/javascript; charset=utf-8`），以及词典为可解析 JSON、条目多于 500、每项键值均为非空字符串、不含 `</script` 和未替换占位符，并抽查关键术语。
 - 176 个 FreshTomato 原始资源已按 Git blob 校验；检查的 GUI 提交为 `b9c271e7f09e9fe9d45560c9fddb91261e1964c4`。构建工作流默认仍获取运行时最新提交；汉化不修改这些文件。
@@ -15,7 +15,8 @@
 - 日志设置：测试覆盖 `system` 的 `log_file`/`log_size`/`log_ip`/`log_port`/`conloglevel` 写入、远程主机为空时拒绝、连接日志等未移植项在调用 UCI 前拒绝、从 UCI 导出回页面。
 - WAN MAC：测试覆盖 `macaddr` 写入承载 WAN 的设备节、组播与非法格式拒绝、导出值为运行时实际地址。
 - Samba：测试覆盖全局 `samba4` 节与 `ft_share_N` 共享写入、只读/隐藏/描述映射、需要认证但缺凭据时拒绝、手工共享与自定义配置整次拒绝、从 UCI 导出回页面。
-- IPv6：测试覆盖 DHCPv6-PD 写入 `wan6` 与 LAN RA/DHCPv6/NDP、静态模式缺链路本地网关时拒绝、未移植服务类型整次拒绝、禁用时删除 `wan6`、从 UCI 导出回页面。这些写入路径未在真实 OpenWrt 上执行。
+- IPv6：测试覆盖 DHCPv6-PD 写入 `wan6` 与 LAN RA/DHCPv6/NDP、静态模式缺链路本地网关时拒绝、未移植服务类型整次拒绝、禁用时删除 `wan6`、从 UCI 导出回页面。
+- 访问限制：测试覆盖 `rruleN` 解析为 `firewall` rule（目标、协议、端口、星期、时间窗）、跨午夜拆段、HTTP 关键字与排除列表等未移植项拒绝、从 UCI 导出回页面。这些写入路径未在真实 OpenWrt 上执行。
 - actionlint 1.7.12 对 `.github/workflows/build.yml` 检查通过；Python 源码编译检查通过。
 
 **未执行：** 本次计划任务与汉化改动后的 GitHub Actions 实际构建与 QEMU 启动仍待新提交验证；Linux 目标上的 UCI 集成、真实网络转发、UEFI 启动、路由器实机验收也未执行。汉化词典是人工整理的结果，未逐条经过母语者审校；动态生成的错误文本若不在词典中会保持英文。工作流已编写这些检查中的一部分，但不能将“已编写检查”当成“检查已经通过”。

@@ -38,6 +38,8 @@ Samba 页面把共享表（`名称<目录<描述<访问级别<隐藏`，行间 `
 
 IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `network.wan6`（`dhcpv6`、`device @wan`、`reqaddress try`、`reqprefix auto`），后者写 `ip6addr`/`ip6gw`（网关必须是链路本地地址）；两者都把 DNS 写入 `wan6.dns`，并按“为 LAN 启用”复选框设置 `dhcp.lan` 的 `ra`/`dhcpv6`/`ndp`。禁用时删除 `wan6`，但若 `wan6` 已被其他协议接管则拒绝。6to4、6in4、6rd、6rd-pd、手动配置、自定义 DUID/IA 标识、仅请求 PD、快速提交与禁止释放 PD 都整次拒绝。
 
+访问限制把每条形如 `enabled|begin|end|days|targets|rules|http|httpmask|desc` 的 `rruleN` 解析后展开为多条 `firewall` rule：每个 MAC/IP 目标 × 每个协议/端口条目 × 每个时间窗各生成一条 `ft_rrule_K_N`，`src lan`、`dest wan`、`target REJECT`，`weekdays` 与 `start_time`/`stop_time` 控制生效时间；开始时间大于结束时间时拆成“当天到 23:59”和“00:00 到次日结束”两段。HTTP 关键字、ActiveX/Flash/Java 过滤、IPP2P/Layer7 与 `!` 排除列表没有等价实现，出现时整次拒绝。由于防火墙规则是“阻止指定目标”，语义与 Tomato 的“仅允许这些目标”相反时（排除列表）无法表达，这也是拒绝排除列表的原因。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

@@ -46,7 +46,7 @@ def duration(seconds):
 
 
 class Renderer:
-    SAFE_PAGES = {"status-overview.asp", "status-devices.asp", "status-log.asp", "bwm-realtime.asp", "basic-ident.asp", "basic-network.asp", "basic-time.asp", "basic-static.asp", "basic-ddns.asp", "basic-ipv6.asp", "advanced-routing.asp", "advanced-mac.asp", "nas-samba.asp", "admin-scripts.asp", "admin-log.asp", "forward-basic.asp", "forward-dmz.asp", "forward-upnp.asp", "tools-shell.asp", "tools-ping.asp", "tools-trace.asp", "tools-wol.asp", "about.asp", "admin-sched.asp"}
+    SAFE_PAGES = {"status-overview.asp", "status-devices.asp", "status-log.asp", "bwm-realtime.asp", "basic-ident.asp", "basic-network.asp", "basic-time.asp", "basic-static.asp", "basic-ddns.asp", "basic-ipv6.asp", "advanced-routing.asp", "advanced-mac.asp", "restrict.asp", "restrict-edit.asp", "nas-samba.asp", "admin-scripts.asp", "admin-log.asp", "forward-basic.asp", "forward-dmz.asp", "forward-upnp.asp", "tools-shell.asp", "tools-ping.asp", "tools-trace.asp", "tools-wol.asp", "about.asp", "admin-sched.asp"}
     def __init__(self, backend, www):
         self.backend = backend
         self.www = Path(www)

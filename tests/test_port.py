@@ -345,6 +345,47 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["log_remoteip"], "log.example")
 
 
+    def test_access_restriction_writes_firewall_rules(self):
+        rule = "1|480|1020|127|aa:bb:cc:dd:ee:01>192.168.1.50|-2<a<<0<0<0<>||0|kids"
+        script, packages = self.script({"rrule0": rule})
+        self.assertIn("set firewall.ft_rrule_0_0=rule", script)
+        self.assertIn("set firewall.ft_rrule_0_0.target='REJECT'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.src='lan'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.dest='wan'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.weekdays='0,1,2,3,4,5,6'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.start_time='08:00:00'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.stop_time='17:00:00'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.name='kids'", script)
+        self.assertEqual(packages, {"firewall"})
+
+    def test_access_restriction_cross_midnight_splits_windows(self):
+        rule = "1|1380|120|127|192.168.1.50|-1<d<80:80<0<0<0<>||0|night"
+        script, _ = self.script({"rrule0": rule})
+        self.assertIn("set firewall.ft_rrule_0_0.start_time='23:00:00'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.stop_time='23:59:00'", script)
+        self.assertIn("set firewall.ft_rrule_0_1.start_time='00:00:00'", script)
+        self.assertIn("set firewall.ft_rrule_0_1.stop_time='02:00:00'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.dest_port='80-80'", script)
+        self.assertIn("set firewall.ft_rrule_0_0.proto='tcp udp'", script)
+
+    def test_access_restriction_rejects_unported_features(self):
+        for rule in ("1|480|1020|127|192.168.1.50|-2<a<<0<0<0<>||0|kids|extra",
+                     "1|480|1020|127|!>192.168.1.50|-2<a<<0<0<0<>||0|kids",
+                     "1|480|1020|127|192.168.1.50|-2<a<<1<0<0<>||0|kids",
+                     "1|480|1020|127|192.168.1.50|-2<a<<0<1<0<>||0|kids"):
+            with self.assertRaises((Unsupported, ValueError)):
+                self.backend.save({"rrule0": rule})
+        self.assertFalse(self.uci.calls)
+
+    def test_access_restriction_state_is_exported_back_to_the_page(self):
+        self.uci.config["firewall"]["ft_rrule_0_0"] = {
+            ".type": "rule", "src": "lan", "dest": "wan", "target": "REJECT", "enabled": "1",
+            "src_mac": "aa:bb:cc:dd:ee:01", "weekdays": "0,1,2", "start_time": "08:00:00",
+            "stop_time": "17:00:00", "name": "kids"}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["rrule0"], "1|480|1020|7|aa:bb:cc:dd:ee:01|-2<a<<0<0<0<||0|kids")
+
     def test_ipv6_native_pd_writes_wan6_and_lan_ra(self):
         script, packages = self.script({"ipv6_service": "native-pd", "ipv6_duid_type": "3", "ipv6_ia_na_id": "0",
                                         "ipv6_ia_pd_id": "0", "ipv6_dns": "2001:4860:4860::8888",

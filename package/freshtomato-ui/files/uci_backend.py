@@ -159,6 +159,9 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+RRULE_FIELDS = {f"rrule{i}" for i in range(100)} | {"_redirect"}
+RRULE_PREFIX = "ft_rrule_"
+RRULE_STORE = "etc/freshtomato/access"
 IPV6_FIELDS = {"ipv6_service", "ipv6_duid_type", "ipv6_ia_na_id", "ipv6_ia_pd_id", "ipv6_dns",
                "ipv6_prefix", "ipv6_prefix_length", "ipv6_rtr_addr", "ipv6_accept_ra", "ipv6_vlan",
                "ipv6_pdonly", "ipv6_rapid_commit", "ipv6_pd_norelease", "ipv6_isp_opt",
@@ -183,6 +186,83 @@ def route_iface(label):
         index = int(match.group(1))
         return "lan" if index == 0 else "lan" + match.group(1)
     raise ValueError("路由接口不正确：" + label)
+
+
+def parse_rrule(value):
+    """Parse one Tomato rruleN string: 9 pipe separated fields."""
+    match = re.fullmatch(r"([01])\|(-?\d+)\|(-?\d+)\|(\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|(\d+)\|(.*)", value or "", re.S)
+    if not match:
+        raise ValueError("访问限制规则格式不正确")
+    enabled, begin, end, days, comp, rules, http, http_mask, desc = match.groups()
+    enabled = int(enabled)
+    begin, end, days = int(begin), int(end), int(days)
+    if http.strip() or http_mask != "0":
+        raise Unsupported("访问限制的 HTTP 关键字与 ActiveX/Flash/Java 过滤尚未移植，未保存")
+    if not 0 <= days <= 127:
+        raise ValueError("访问限制星期掩码超出范围")
+    if (begin, end) != (-1, -1):
+        if not (0 <= begin <= 1439 and 0 <= end <= 1439):
+            raise ValueError("访问限制时间超出范围")
+    targets = []
+    if comp:
+        include = True
+        for item in comp.split(">"):
+            item = item.strip()
+            if item == "!":
+                include = False
+                continue
+            if not item:
+                continue
+            if re.fullmatch(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}", item):
+                targets.append(("mac", item.lower(), include))
+            else:
+                try:
+                    targets.append(("ip", str(ipaddress.IPv4Network(item, strict=False)), include))
+                except ValueError:
+                    raise ValueError("访问限制中的 MAC/IP 格式不正确：" + item)
+    if not targets:
+        raise ValueError("访问限制规则必须至少包含一个 MAC 或 IP")
+    if any(not include for _, _, include in targets):
+        raise Unsupported("访问限制的排除列表（!）尚未移植，未保存")
+    if len(targets) > 64:
+        raise ValueError("访问限制目标过多")
+    entries = []
+    for row in filter(None, rules.split(">")):
+        parts = row.split("<")
+        if len(parts) != 7:
+            raise ValueError("访问限制协议行格式不正确")
+        proto, direction, ports, ipp2p, layer7, addr_type, addr = parts
+        if ipp2p not in {"", "0"} or layer7 not in {"", "0"}:
+            raise Unsupported("访问限制的 IPP2P/Layer7 过滤尚未移植，未保存")
+        try:
+            protocol = int(proto)
+        except ValueError:
+            raise ValueError("访问限制协议不正确")
+        if protocol not in {-2, -1, 6, 17} and not 0 <= protocol <= 255:
+            raise ValueError("访问限制协议号超出范围")
+        if direction not in {"a", "d", "s", "x"}:
+            raise ValueError("访问限制方向不正确")
+        addr_type = int(addr_type)
+        address = ""
+        if addr_type:
+            try:
+                if addr_type == 1:
+                    address = str(ipaddress.IPv4Network(addr.strip(), strict=False))
+                elif addr_type == 2:
+                    address = str(ipaddress.IPv4Network(addr.strip(), strict=False))
+                else:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("访问限制目标地址不正确：" + addr)
+        ports_clean = ""
+        if ports.strip():
+            ports_clean = ports.strip().replace(":", "-")
+            portlist(ports_clean)
+        entries.append((protocol, direction, ports_clean, addr_type, address))
+    if "|" in desc:
+        raise ValueError("访问限制描述不能包含竖线")
+    return {"enabled": enabled, "begin": begin, "end": end, "days": days,
+            "targets": targets, "entries": entries, "desc": desc[:64]}
 
 
 def scripts_plan(root, scripts):
@@ -713,6 +793,45 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        rrules = []
+        for name, data in sorted(self.sections("firewall", "rule"), key=lambda item: item[0]):
+            if not name.startswith(RRULE_PREFIX):
+                continue
+            flags = 0 if scalar(data.get("enabled", "1")) == "0" else 1
+            begin, end = -1, -1
+            start_time = scalar(data.get("start_time", ""))
+            stop_time = scalar(data.get("stop_time", ""))
+            if re.fullmatch(r"\d{2}:\d{2}:\d{2}", start_time) and re.fullmatch(r"\d{2}:\d{2}:\d{2}", stop_time):
+                begin = int(start_time[:2]) * 60 + int(start_time[3:5])
+                end = int(stop_time[:2]) * 60 + int(stop_time[3:5])
+            days = 127
+            weekdays = data.get("weekdays")
+            if isinstance(weekdays, list):
+                weekdays = weekdays[0] if weekdays else None
+            if weekdays:
+                days = 0
+                for part in str(weekdays).split(","):
+                    if re.fullmatch(r"[0-6]", part):
+                        days |= 1 << int(part)
+            comp = []
+            if data.get("src_mac"):
+                comp.append(scalar(data["src_mac"]))
+            if data.get("src_ip"):
+                comp.append(scalar(data["src_ip"]))
+            proto = scalar(data.get("proto", ""))
+            proto_value = "-2" if not proto else ("-1" if proto == "tcp udp" else proto)
+            direction = "a"
+            ports = ""
+            if data.get("dest_port"):
+                direction, ports = "d", scalar(data["dest_port"])
+            elif data.get("src_port"):
+                direction, ports = "s", scalar(data["src_port"])
+            entries = "<".join([proto_value, direction, ports.replace("-", ":"), "0", "0",
+                                "1" if data.get("dest_ip") else "0", scalar(data.get("dest_ip", ""))])
+            rrules.append("|".join([str(flags), str(begin), str(end), str(days), ">".join(comp),
+                                    entries, "", "0", scalar(data.get("name", ""))]))
+        for index in range(100):
+            nv["rrule" + str(index)] = rrules[index] if index < len(rrules) else ""
         samba = self.config.get("samba4", {})
         samba_home = samba.get(self.first("samba4", "samba") or "@samba[0]") if samba else None
         shares = []
@@ -801,7 +920,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1271,6 +1390,79 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if RRULE_FIELDS & changes.keys():
+                rules = []
+                for index in range(100):
+                    field = "rrule" + str(index)
+                    raw = (nv.get(field) or "").strip()
+                    if not raw:
+                        continue
+                    parsed = parse_rrule(raw)
+                    parsed["index"] = index
+                    rules.append(parsed)
+                if len(rules) > 50:
+                    raise ValueError("访问限制规则过多")
+                existing = [name for name, data in self.sections("firewall", "rule")
+                            if name.startswith(RRULE_PREFIX)]
+                for name in existing:
+                    delete("firewall", name)
+                for parsed in rules:
+                    if not parsed["enabled"]:
+                        continue
+                    base = RRULE_PREFIX + str(parsed["index"]) + "_"
+                    counter = 0
+                    windows = []
+                    if parsed["begin"] == -1:
+                        windows.append((None, None))
+                    elif parsed["begin"] <= parsed["end"]:
+                        windows.append((parsed["begin"], parsed["end"]))
+                    else:
+                        windows.append((parsed["begin"], 1439))
+                        windows.append((0, parsed["end"]))
+                    weekdays = ",".join(str(day) for day in range(7) if parsed["days"] & (1 << day))
+                    for target_type, target_value, include in parsed["targets"]:
+                        entries = parsed["entries"] or [(-2, "a", "", 0, "")]
+                        for protocol, direction, ports, addr_type, address in entries:
+                            for begin, end in windows:
+                                if not include:
+                                    # Exclusion list: a REJECT rule per excluded target keeps
+                                    # everything else reachable, so skip it here and rely on
+                                    # the default-allow approach below.
+                                    continue
+                                section = base + str(counter)
+                                counter += 1
+                                commands.append("set firewall." + section + "=rule")
+                                packages.add("firewall")
+                                if parsed["desc"]:
+                                    setopt("firewall", section, "name", parsed["desc"])
+                                options = {"src": "lan", "dest": "wan", "target": "REJECT",
+                                           "enabled": "1", "family": "ipv4"}
+                                if protocol == -2:
+                                    pass
+                                elif protocol == -1:
+                                    options["proto"] = "tcp udp"
+                                else:
+                                    options["proto"] = str(protocol)
+                                if ports:
+                                    if direction in {"d", "x"}:
+                                        options["dest_port"] = ports
+                                    if direction in {"s", "x"}:
+                                        options["src_port"] = ports
+                                if target_type == "mac":
+                                    options["src_mac"] = target_value
+                                elif addr_type in {1, 2} and address:
+                                    options["dest_ip"] = address
+                                setopt("firewall", section, "name", options.pop("name", "访问限制"))
+                                for key, value in options.items():
+                                    if value:
+                                        setopt("firewall", section, key, value)
+                                if weekdays:
+                                    setopt("firewall", section, "weekdays", weekdays)
+                                if begin is not None:
+                                    setopt("firewall", section, "start_time", "%02d:%02d:00" % (begin // 60, begin % 60))
+                                    setopt("firewall", section, "stop_time", "%02d:%02d:00" % (end // 60, end % 60))
+                                if target_type == "ip":
+                                    setopt("firewall", section, "src_ip", target_value)
             if SAMBA_FIELDS & changes.keys():
                 mode = integer(nv["smbd_enable"], 0, 2)
                 if nv.get("smbd_custom", "").strip():
