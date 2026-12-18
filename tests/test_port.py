@@ -272,6 +272,44 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["dmz_ra"], "1")
 
 
+    def test_scripts_are_written_with_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"script_fire": "iptables -N ft_test", "script_wanup": "logger wanup"})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set freshtomato.scripts=scripts", script)
+            self.assertIn("set freshtomato.scripts.script_fire='iptables -N ft_test'", script)
+            firewall = (root / "etc/freshtomato/scripts/firewall.sh").read_text(encoding="utf-8")
+            self.assertTrue(firewall.startswith("#!/bin/sh\n"))
+            self.assertIn("iptables -N ft_test", firewall)
+            self.assertIn("freshtomato/scripts/firewall.sh", (root / "etc/firewall.user").read_text(encoding="utf-8"))
+            hotplug = (root / "etc/hotplug.d/iface/99-freshtomato-wanup").read_text(encoding="utf-8")
+            self.assertIn("wanup.sh", hotplug)
+            # The fake UCI does not persist, so seed it with what a real commit stored.
+            uci.config["freshtomato"] = {"scripts": {".type": "scripts", "script_fire": encode_value("iptables -N ft_test")}}
+            backend.refresh()
+            backend.save({"script_fire": ""})
+            self.assertFalse((root / "etc/freshtomato/scripts/firewall.sh").exists())
+
+    def test_script_limits_and_nul_are_rejected_before_uci(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"script_init": "x" * 4097})
+        self.assertFalse(self.uci.calls)
+        with self.assertRaises(ValueError):
+            self.backend.save({"script_fire": "echo\0bad"})
+        self.assertFalse(self.uci.calls)
+
+    def test_scripts_are_exported_back_to_the_page(self):
+        self.uci.config["freshtomato"] = {"scripts": {".type": "scripts", "script_fire": encode_value("line1\nline2")}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["script_fire"], "line1\nline2")
+        self.assertEqual(nv["script_init"], "")
+
+
 class SchedulerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

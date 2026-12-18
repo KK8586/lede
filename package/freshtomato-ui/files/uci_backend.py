@@ -147,6 +147,11 @@ DDNS_PROVIDERS = {
 
 ROUTE_FIELDS = {"routes_static"}
 ROUTE_SECTION = "ft_route_"
+SCRIPT_FIELDS = {"script_init", "script_shut", "script_fire", "script_wanup", "script_mwanup"}
+SCRIPT_LIMITS = {"script_fire": 8192}
+SCRIPT_DEFAULT_LIMIT = 4096
+SCRIPT_HOOK_PACKAGES = {"script_init": "init", "script_shut": "halt", "script_fire": "firewall",
+                        "script_wanup": "wanup", "script_mwanup": "mwanup"}
 # Tomato's interface labels in the static route grid -> UCI logical interface.
 ROUTE_IFACES = {"LAN0": "lan", "LAN1": "lan1", "LAN2": "lan2", "LAN3": "lan3",
                 "WAN0": "wan", "WAN1": "wan2", "WAN2": "wan3", "WAN3": "wan4"}
@@ -165,6 +170,35 @@ def route_iface(label):
         index = int(match.group(1))
         return "lan" if index == 0 else "lan" + match.group(1)
     raise ValueError("路由接口不正确：" + label)
+
+
+def scripts_plan(root, scripts):
+    """Materialize user scripts plus the hook files that run them.
+
+    Returns a dict of relative path -> (bytes, mode) so the caller can write them
+    only after the UCI transaction has committed.
+    """
+    files = {}
+    base = "etc/freshtomato/scripts"
+    names = {"script_init": "init.sh", "script_shut": "shutdown.sh", "script_fire": "firewall.sh",
+             "script_wanup": "wanup.sh", "script_mwanup": "mwanup.sh"}
+    for field, filename in names.items():
+        value = (scripts.get(field) or "").strip("\n")
+        path = base + "/" + filename
+        if value.strip():
+            files[path] = (("#!/bin/sh\n" + value + "\n").encode("utf-8"), 0o700)
+        else:
+            files[path] = (b"", 0o700)
+    hooks = {
+        "etc/firewall.user": "i=0; for f in /etc/freshtomato/scripts/firewall.sh; do "
+                             "[ -s \"$f\" ] && . \"$f\"; done\n",
+        "etc/hotplug.d/iface/99-freshtomato-wanup":
+            "#!/bin/sh\n[ \"$ACTION\" = ifup ] || exit 0\nf=/etc/freshtomato/scripts/wanup.sh\n"
+            "[ -s \"$f\" ] && sh \"$f\" \"$INTERFACE\"\n",
+    }
+    for path, text in hooks.items():
+        files[path] = (text.encode("utf-8"), 0o755 if path.startswith("etc/hotplug") else 0o644)
+    return files
 
 
 def port_ranges(exclude):
@@ -652,6 +686,9 @@ class Backend:
         nv["routes_static"] = ">".join(routes)
         nv.update({"dhcpc_33": "1", "dhcpc_121": "1", "dr_setting": "0",
                    "dr_lan_rx": "0", "dr_lan_tx": "0", "dr_wan_rx": "0", "dr_wan_tx": "0"})
+        scripts = self.config.get("freshtomato", {}).get("scripts", {})
+        for field in SCRIPT_FIELDS:
+            nv[field] = decode_value(scalar(scripts.get(field, ""))) if scripts.get(field) else ""
         for key, value in self.scheduler_state().items():
             nv["sch_" + key] = value
         return nv
@@ -672,7 +709,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -846,6 +883,7 @@ class Backend:
                         if value:
                             setopt("firewall", section, key, value)
             schedule_plan = None
+            script_plan = None
             if DMZ_FIELDS & changes.keys():
                 enabled = int(integer(nv["dmz_enable"], 0, 1))
                 address = ipv4(nv["dmz_ipaddr"]) if enabled else ""
@@ -1022,6 +1060,39 @@ class Backend:
                         setopt("network", section, "metric", str(metric))
                     if name:
                         setopt("network", section, "name", name)
+            if SCRIPT_FIELDS & changes.keys():
+                scripts = {}
+                for field in SCRIPT_FIELDS:
+                    value = (nv.get(field) or "").replace("\r\n", "\n").replace("\r", "\n")
+                    limit = SCRIPT_LIMITS.get(field, SCRIPT_DEFAULT_LIMIT)
+                    if len(value.encode("utf-8")) > limit:
+                        raise ValueError("脚本超过长度上限：" + field)
+                    if "\x00" in value:
+                        raise ValueError("脚本不能包含 NUL 字符")
+                    if value.strip() and os.name != "nt" and shutil.which("sh"):
+                        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".sh", delete=False) as handle:
+                            handle.write(value)
+                            temp_name = handle.name
+                        try:
+                            run(["sh", "-n", temp_name])
+                        except subprocess.CalledProcessError:
+                            raise ValueError("脚本语法检查失败：" + field)
+                        finally:
+                            os.unlink(temp_name)
+                    scripts[field] = value
+                if "freshtomato" not in self.config:
+                    commands.append("set freshtomato.main=ui")
+                    packages.add("freshtomato")
+                if "scripts" not in self.config.get("freshtomato", {}):
+                    commands.append("set freshtomato.scripts=scripts")
+                    packages.add("freshtomato")
+                for field in SCRIPT_FIELDS:
+                    if field in changes:
+                        if scripts[field]:
+                            setopt("freshtomato", "scripts", field, encode_value(scripts[field]))
+                        else:
+                            delete("freshtomato", "scripts", field)
+                script_plan = scripts
             if SCHEDULE_FIELDS & changes.keys():
                 schedule_state = {key: nv.get("sch_" + key, "") for key in SCHEDULE_KEYS}
                 schedule_state.update({key + "_cmd": nv.get("sch_" + key + "_cmd", "") for key in COMMAND_KEYS})
@@ -1048,6 +1119,27 @@ class Backend:
                         setopt("freshtomato", "schedule", key + "_cmd", encode_value(schedule_state[key + "_cmd"]))
             self.uci.apply(commands, packages)
             self.refresh()
+            if script_plan is not None:
+                for relative, (data, mode) in scripts_plan(self.root, script_plan).items():
+                    path = self.root / relative
+                    if not data and path.exists():
+                        path.unlink()
+                        continue
+                    if not data:
+                        continue
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if os.name != "nt":
+                        parent = path.parent
+                        while parent != self.root and parent != parent.parent:
+                            try:
+                                os.chmod(parent, 0o755)
+                            except OSError:
+                                pass
+                            parent = parent.parent
+                    if not path.exists() or path.read_bytes() != data:
+                        atomic_write(path, data, mode)
+                    elif os.name != "nt":
+                        os.chmod(path, mode)
             if schedule_plan is not None:
                 self.write_scheduler_plan(schedule_plan)
             return packages, nv["lan_ipaddr"]

@@ -26,10 +26,11 @@
 | UPnP IGD / PCP | 写入 `/etc/config/upnpd`（启用开关、secure_mode、`internal_iface` 列表）；需要安装 `miniupnpd`；自定义配置文本拒绝保存 |
 | DDNS | 4 个客户端写入 `/etc/config/ddns`（`ft_ddns1..4`）；支持已映射的服务商（dyndns、no-ip、duckdns、FreeDNS、Cloudflare 等）；仅主 WAN 取址；OpenDNS 作 DNS、通配符/MX、自定义取址接口、未映射服务商拒绝保存，需要 `ddns-scripts` |
 | 静态路由 | 网格写入 `/etc/config/network` 的 `route` 节（`ft_route_N`，目标/掩码转 CIDR，可选网关与度量值，接口按 LAN0/WAN0 等标签映射）；存在非本界面创建的路由时整次拒绝；DHCP 无类路由与路由缓存调整仍拒绝 |
+| 系统脚本 | 5 个脚本写入 `/etc/freshtomato/scripts/`（0700，内容同时存入 UCI `freshtomato.scripts`），并生成 `/etc/firewall.user` 引用与 `/etc/hotplug.d/iface/99-freshtomato-wanup`；保存前检查长度上限与 NUL，Linux 上额外用 `sh -n` 做语法检查 |
 | 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；计划任务（写入 root crontab 的托管块，保留其他手工任务，自定义命令存为 `/etc/freshtomato/schedules/cN.sh`）；日志读取；重启/关机使用原版菜单的确认操作 |
 | 诊断 | 实时网卡流量、设备表、Ping、Traceroute、WOL、Shell；命令是否可用取决于默认安装包 |
 | 简体中文界面 | 登录后由 `/zh-cn.js` 在浏览器中把原版英文界面翻译为简体中文：约 2500 条词条，覆盖菜单、页面标题、表单标签、选项、按钮、提示与说明文本；WAN、LAN、DHCP、DNS 等专用名词保留英文。不修改上游页面源码，因此仍可逐文件核对来源 |
-| 尚未移植 | VPN、QoS、NAS、流量历史、IPv6 配置、接入限制、端口触发、系统脚本、备份/恢复/升级、无线；页面标记为只读，后端拒绝未适配设置 |
+| 尚未移植 | VPN、QoS、NAS、流量历史、IPv6 配置、接入限制、端口触发、备份/恢复/升级、无线；页面标记为只读，后端拒绝未适配设置 |
 | x86 不适用 | Broadcom 私有无线/交换芯片设置、CFE、物理 NVRAM/JFFS、GPIO 等，不模拟硬件能力 |
 
 “已经实现”表示有适配代码和本地测试，**不等于已在固件中验证**。不支持的页面用空集合初始化部分控件以便展示，不代表读到了对应 OpenWrt 服务的真实状态。计划任务中的“重连”映射为 `ifdown wan; sleep 2; ifup wan`，依赖系统 `/etc/init.d/cron`；升级或恢复系统配置后，服务启动时会重新生成 crontab 托管块。移植范围和后续工作见 [PORTING.md](PORTING.md)。

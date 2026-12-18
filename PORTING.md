@@ -28,6 +28,8 @@ DDNS 将 Tomato 的 `ddnsxN` 打包串（7 段 `<` 分隔）拆解为 `/etc/conf
 
 静态路由把网格行（`目标<网关<掩码<度量<接口<描述`）转换为 `/etc/config/network` 的 `ft_route_N` 节：目标与掩码合并为 CIDR，`0.0.0.0` 网关省略，接口标签 `LAN0`/`WAN0`/`MAN0` 映射到 `lan`/`wan`。存在非 `ft_route_*` 的既有路由节时整次拒绝，避免覆盖手工 `uci add network route`；`dhcpc_33`/`dhcpc_121` 与 `dr_*` 只接受默认值。
 
+系统脚本保存到 `/etc/freshtomato/scripts/{init,shutdown,firewall,wanup,mwanup}.sh`（0700，原子写入），脚本正文同时以转义形式存入 `/etc/config/freshtomato` 的 `scripts` 节，因此备份配置即可带走脚本。`firewall.sh` 由 `/etc/firewall.user` 引用，`wanup.sh` 由 `/etc/hotplug.d/iface/99-freshtomato-wanup` 在 `ifup` 时调用。保存前检查 UTF-8 字节上限（防火墙 8192，其余 4096）、NUL 字符；存在 `sh` 时先做语法检查，语法错误不写入。该功能等于把 root 代码执行交给管理员，与已有 Shell 页面一致。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |
