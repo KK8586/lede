@@ -36,6 +36,8 @@ WAN MAC 页面只支持修改 `wan_mac`：写入承载 WAN 的 `config device` �
 
 Samba 页面把共享表（`名称<目录<描述<访问级别<隐藏`，行间 `>`）转换为 `/etc/config/samba4`：全局节写 `enabled`、`interface`、`workgroup`、`description`、`homes 0`、`server_min_protocol`；共享写 `ft_share_N`（`name`、`path`、`read_only`、`guest_ok`、`create_mask 0644`、`dir_mask 0755`、可选 `browseable 0` 与 `comment`）。`smbd_enable=1` 为免认证（`guest_ok 1`），`=2` 为需要用户名密码（写入 `users`，且拒绝 `root`）。存在非 `ft_share_*` 的共享时整次拒绝；自动共享 USB 分区、自定义 Samba 配置与客户端代码页没有等价实现。
 
+IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `network.wan6`（`dhcpv6`、`device @wan`、`reqaddress try`、`reqprefix auto`），后者写 `ip6addr`/`ip6gw`（网关必须是链路本地地址）；两者都把 DNS 写入 `wan6.dns`，并按“为 LAN 启用”复选框设置 `dhcp.lan` 的 `ra`/`dhcpv6`/`ndp`。禁用时删除 `wan6`，但若 `wan6` 已被其他协议接管则拒绝。6to4、6in4、6rd、6rd-pd、手动配置、自定义 DUID/IA 标识、仅请求 PD、快速提交与禁止释放 PD 都整次拒绝。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

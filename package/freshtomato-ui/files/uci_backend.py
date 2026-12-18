@@ -159,6 +159,10 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+IPV6_FIELDS = {"ipv6_service", "ipv6_duid_type", "ipv6_ia_na_id", "ipv6_ia_pd_id", "ipv6_dns",
+               "ipv6_prefix", "ipv6_prefix_length", "ipv6_rtr_addr", "ipv6_accept_ra", "ipv6_vlan",
+               "ipv6_pdonly", "ipv6_rapid_commit", "ipv6_pd_norelease", "ipv6_isp_opt",
+               "ipv6_wan_addr", "ipv6_prefix_len_wan", "ipv6_isp_gw", "ipv6_llremote_custom"}
 # Tomato log level 1..8 (emerg..debug) -> kernel console loglevel 0..7.
 LOG_LEVELS = {"1": "0", "2": "1", "3": "2", "4": "3", "5": "4", "6": "5", "7": "6", "8": "7"}
 # Tomato's interface labels in the static route grid -> UCI logical interface.
@@ -675,6 +679,40 @@ class Backend:
             nv["ddnsx" + suffix + "_cktime"] = scalar(data.get("check_interval", ""))
             nv["ddnsx" + suffix + "_save"] = "1"
         nv["ddnsx_custom_if"] = "br0"
+        wan6 = self.config.get("network", {}).get("wan6", {})
+        proto6 = scalar(wan6.get("proto", ""))
+        nv["ipv6_duid_type"] = "3"
+        nv["ipv6_ia_na_id"] = "0"
+        nv["ipv6_ia_pd_id"] = "0"
+        nv["ipv6_dns"] = " ".join(wan6.get("dns", [])) if isinstance(wan6.get("dns"), list) else scalar(wan6.get("dns", ""))
+        nv["ipv6_prefix"] = ""
+        nv["ipv6_prefix_length"] = "64"
+        nv["ipv6_rtr_addr"] = ""
+        nv["ipv6_pdonly"] = "0"
+        nv["ipv6_rapid_commit"] = "0"
+        nv["ipv6_pd_norelease"] = "0"
+        nv["ipv6_isp_opt"] = "0"
+        nv["ipv6_llremote_custom"] = ""
+        nv["ipv6_wan_addr"] = ""
+        nv["ipv6_prefix_len_wan"] = "64"
+        nv["ipv6_isp_gw"] = ""
+        nv["ipv6_accept_ra"] = "1"
+        lan_dhcp = self.config.get("dhcp", {}).get("lan", {})
+        lan6 = scalar(lan_dhcp.get("ra", "disabled")) not in {"", "disabled"} or \
+               scalar(lan_dhcp.get("dhcpv6", "disabled")) not in {"", "disabled"}
+        nv["ipv6_vlan"] = "1" if lan6 and proto6 in {"dhcpv6", "static"} else "0"
+        if proto6 == "dhcpv6":
+            nv["ipv6_service"] = "native-pd"
+        elif proto6 == "static":
+            nv["ipv6_service"] = "native"
+            raw = scalar(wan6.get("ip6addr", ""))
+            if raw:
+                interface = ipaddress.IPv6Interface(raw)
+                nv["ipv6_wan_addr"] = str(interface.ip)
+                nv["ipv6_prefix_len_wan"] = str(interface.network.prefixlen)
+            nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
+        else:
+            nv["ipv6_service"] = ""
         samba = self.config.get("samba4", {})
         samba_home = samba.get(self.first("samba4", "samba") or "@samba[0]") if samba else None
         shares = []
@@ -763,7 +801,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1148,6 +1186,91 @@ class Backend:
                         else:
                             delete("freshtomato", "scripts", field)
                 script_plan = scripts
+            if IPV6_FIELDS & changes.keys():
+                service = (nv.get("ipv6_service") or "").strip()
+                if service not in {"", "native-pd", "native"}:
+                    raise Unsupported("此 IPv6 服务类型尚未移植（仅支持 DHCPv6-PD 与静态 IPv6），未保存")
+                if (nv.get("ipv6_isp_opt") or "0") != "0" or (nv.get("ipv6_llremote_custom") or "").strip():
+                    raise Unsupported("IPv6 ISP 自定义选项尚未移植，未保存")
+                if (nv.get("ipv6_rapid_commit") or "0") not in {"", "0"}:
+                    raise Unsupported("DHCPv6 快速提交尚未移植，未保存")
+                if (nv.get("ipv6_pdonly") or "0") not in {"", "0"}:
+                    raise Unsupported("仅请求前缀委派（PD only）尚未移植，未保存")
+                if (nv.get("ipv6_pd_norelease") or "0") not in {"", "0"}:
+                    raise Unsupported("禁止释放 PD 尚未移植，未保存")
+                if (nv.get("ipv6_duid_type") or "3") != "3" or (nv.get("ipv6_ia_na_id") or "0") not in {"", "0"} \
+                        or (nv.get("ipv6_ia_pd_id") or "0") not in {"", "0"}:
+                    raise Unsupported("自定义 DUID/IA 标识尚未移植，未保存")
+                if (nv.get("ipv6_rtr_addr") or "").strip():
+                    raise Unsupported("自定义路由通告地址尚未移植，未保存")
+                dns = [part for part in re.split(r"[,\s]+", nv.get("ipv6_dns", "")) if part]
+                for value in dns:
+                    try:
+                        ipaddress.IPv6Address(value)
+                    except ValueError:
+                        raise ValueError("IPv6 DNS 地址不正确：" + value)
+                if len(dns) > 3:
+                    raise ValueError("IPv6 DNS 最多 3 个")
+                lan_flag = int(integer(nv.get("ipv6_vlan", "0") or "0", 0, 1))
+                network = self.config.setdefault("network", {})
+                ipv6 = network.get("wan6", {})
+                if service == "":
+                    if ipv6:
+                        if scalar(ipv6.get("proto", "")) not in {"dhcpv6", "static", "none"}:
+                            raise Unsupported("WAN6 由其他服务管理，不能从此界面禁用")
+                        for name in [name for name, data in self.sections("network", "interface")
+                                     if scalar(data.get("proto", "")) in {"dhcpv6", "static"} and name != "lan"]:
+                            if name == "wan6":
+                                setopt("network", name, "proto", "none")
+                        delete("network", "wan6")
+                elif service == "native-pd":
+                    if ipv6.get("proto") not in {None, "dhcpv6"}:
+                        raise Unsupported("WAN6 已由其他协议管理，不能改为 DHCPv6")
+                    if "wan6" not in network:
+                        commands.append("set network.wan6=interface")
+                        packages.add("network")
+                    setopt("network", "wan6", "proto", "dhcpv6")
+                    setopt("network", "wan6", "device", "@wan")
+                    setopt("network", "wan6", "reqaddress", "try")
+                    setopt("network", "wan6", "reqprefix", "auto")
+                    if dns:
+                        delete("network", "wan6", "dns")
+                        for value in dns:
+                            commands.append("add_list network.wan6.dns=" + q(value))
+                            packages.add("network")
+                else:
+                    address = (nv.get("ipv6_wan_addr") or "").strip()
+                    length = int(integer(nv.get("ipv6_prefix_len_wan", "64") or "64", 1, 128))
+                    gateway = (nv.get("ipv6_isp_gw") or "").strip()
+                    if not address:
+                        raise ValueError("静态 IPv6 必须填写 WAN 地址")
+                    interface = ipaddress.IPv6Interface(address + "/" + str(length))
+                    if interface.ip.is_link_local and not gateway:
+                        raise ValueError("链路本地地址必须同时提供网关")
+                    if "wan6" not in network:
+                        commands.append("set network.wan6=interface")
+                        packages.add("network")
+                    setopt("network", "wan6", "proto", "static")
+                    setopt("network", "wan6", "device", "@wan")
+                    setopt("network", "wan6", "ip6addr", str(interface))
+                    if gateway:
+                        if not ipaddress.IPv6Address(gateway).is_link_local:
+                            raise ValueError("静态 IPv6 网关应为链路本地地址")
+                        setopt("network", "wan6", "ip6gw", gateway)
+                    if dns:
+                        delete("network", "wan6", "dns")
+                        for value in dns:
+                            commands.append("add_list network.wan6.dns=" + q(value))
+                            packages.add("network")
+                dhcp = self.config.setdefault("dhcp", {})
+                lan6 = dhcp.get("lan") or {}
+                if service:
+                    if not lan6:
+                        commands.append("set dhcp.lan=dhcp")
+                    setopt("dhcp", "lan", "ra", "server" if lan_flag else "disabled")
+                    setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
+                    setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
+                    packages.add("dhcp")
             if SAMBA_FIELDS & changes.keys():
                 mode = integer(nv["smbd_enable"], 0, 2)
                 if nv.get("smbd_custom", "").strip():

@@ -345,6 +345,66 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["log_remoteip"], "log.example")
 
 
+    def test_ipv6_native_pd_writes_wan6_and_lan_ra(self):
+        script, packages = self.script({"ipv6_service": "native-pd", "ipv6_duid_type": "3", "ipv6_ia_na_id": "0",
+                                        "ipv6_ia_pd_id": "0", "ipv6_dns": "2001:4860:4860::8888",
+                                        "ipv6_prefix": "", "ipv6_prefix_length": "64", "ipv6_rtr_addr": "",
+                                        "ipv6_accept_ra": "1", "ipv6_vlan": "1", "ipv6_pdonly": "0",
+                                        "ipv6_rapid_commit": "0", "ipv6_pd_norelease": "0", "ipv6_isp_opt": "0",
+                                        "ipv6_wan_addr": "", "ipv6_prefix_len_wan": "64", "ipv6_isp_gw": "",
+                                        "ipv6_llremote_custom": ""})
+        self.assertIn("set network.wan6=interface", script)
+        self.assertIn("set network.wan6.proto='dhcpv6'", script)
+        self.assertIn("set network.wan6.reqprefix='auto'", script)
+        self.assertIn("add_list network.wan6.dns='2001:4860:4860::8888'", script)
+        self.assertIn("set dhcp.lan.ra='server'", script)
+        self.assertIn("set dhcp.lan.dhcpv6='server'", script)
+        self.assertIn("set dhcp.lan.ndp='relay'", script)
+        self.assertEqual(packages, {"network", "dhcp"})
+
+    def test_ipv6_static_requires_link_local_gateway(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"ipv6_service": "native", "ipv6_wan_addr": "fe80::1", "ipv6_prefix_len_wan": "64",
+                               "ipv6_isp_gw": "", "ipv6_dns": "", "ipv6_vlan": "0", "ipv6_duid_type": "3",
+                               "ipv6_ia_na_id": "0", "ipv6_ia_pd_id": "0", "ipv6_prefix": "",
+                               "ipv6_prefix_length": "64", "ipv6_rtr_addr": "", "ipv6_accept_ra": "1",
+                               "ipv6_pdonly": "0", "ipv6_rapid_commit": "0", "ipv6_pd_norelease": "0",
+                               "ipv6_isp_opt": "0", "ipv6_llremote_custom": ""})
+        self.assertFalse(self.uci.calls)
+
+    def test_ipv6_rejects_unported_service_types(self):
+        for service in ("6to4", "sit", "6rd", "6rd-pd", "other"):
+            with self.assertRaises(Unsupported):
+                self.backend.save({"ipv6_service": service, "ipv6_duid_type": "3", "ipv6_ia_na_id": "0",
+                                   "ipv6_ia_pd_id": "0", "ipv6_dns": "", "ipv6_prefix": "",
+                                   "ipv6_prefix_length": "64", "ipv6_rtr_addr": "", "ipv6_accept_ra": "1",
+                                   "ipv6_vlan": "0", "ipv6_pdonly": "0", "ipv6_rapid_commit": "0",
+                                   "ipv6_pd_norelease": "0", "ipv6_isp_opt": "0", "ipv6_wan_addr": "",
+                                   "ipv6_prefix_len_wan": "64", "ipv6_isp_gw": "", "ipv6_llremote_custom": ""})
+        self.assertFalse(self.uci.calls)
+
+    def test_ipv6_disabled_clears_wan6(self):
+        self.uci.config["network"]["wan6"] = {".type": "interface", "proto": "dhcpv6", "device": "@wan"}
+        self.backend.refresh()
+        script, packages = self.script({"ipv6_service": "", "ipv6_duid_type": "3", "ipv6_ia_na_id": "0",
+                                        "ipv6_ia_pd_id": "0", "ipv6_dns": "", "ipv6_prefix": "",
+                                        "ipv6_prefix_length": "64", "ipv6_rtr_addr": "", "ipv6_accept_ra": "1",
+                                        "ipv6_vlan": "0", "ipv6_pdonly": "0", "ipv6_rapid_commit": "0",
+                                        "ipv6_pd_norelease": "0", "ipv6_isp_opt": "0", "ipv6_wan_addr": "",
+                                        "ipv6_prefix_len_wan": "64", "ipv6_isp_gw": "", "ipv6_llremote_custom": ""})
+        self.assertIn("delete network.wan6", script)
+        self.assertEqual(packages, {"network"})
+
+    def test_ipv6_state_is_exported_back_to_the_page(self):
+        self.uci.config["network"]["wan6"] = {".type": "interface", "proto": "dhcpv6", "device": "@wan",
+                                              "dns": ["2001:4860:4860::8888"]}
+        self.uci.config["dhcp"]["lan"].update({"ra": "server", "dhcpv6": "server"})
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["ipv6_service"], "native-pd")
+        self.assertEqual(nv["ipv6_dns"], "2001:4860:4860::8888")
+        self.assertEqual(nv["ipv6_vlan"], "1")
+
     def test_samba_shares_write_samba4_sections(self):
         script, packages = self.script({"smbd_enable": "1", "smbd_user": "", "smbd_passwd": "",
                                         "smbd_protocol": "1", "smbd_wgroup": "HOME", "smbd_cpage": "",
