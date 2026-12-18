@@ -64,7 +64,11 @@ def smoke(images, log):
             with opener.open(base + "/basic-ident.asp", timeout=10) as response:
                 if "'router_name':'ft-qemu'" not in response.read().decode():
                     raise RuntimeError("Saved hostname did not round-trip through real UCI")
-            for page in ("status-data.jsx", "wireless.jsx", "basic-network.asp", "basic-static.asp", "forward-basic.asp", "port-status.asp"):
+            for page in ("status-data.jsx", "wireless.jsx", "basic-network.asp", "basic-static.asp", "forward-basic.asp", "port-status.asp",
+                         "basic-ddns.asp", "forward-dmz.asp", "forward-upnp.asp", "advanced-routing.asp",
+                         "advanced-mac.asp", "advanced-firewall.asp", "bwlimit.asp", "restrict.asp",
+                         "restrict-edit.asp", "nas-samba.asp", "basic-ipv6.asp", "admin-scripts.asp",
+                         "admin-log.asp", "admin-sched.asp", "zh-cn.js", "upnp.cgi"):
                 with opener.open(base + "/" + page, timeout=15) as response:
                     if response.status != 200 or b"<%" in response.read():
                         raise RuntimeError("Unrendered/failed target page: " + page)
