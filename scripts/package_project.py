@@ -5,7 +5,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ['.gitignore', 'README.md', 'PORTING.md', 'VALIDATION.md', 'LICENSE']
+FILES = ['.gitignore', 'README.md', 'PORTING.md', 'PROGRESS.md', 'VALIDATION.md', 'LICENSE']
 FOLDERS = ['.github', 'config', 'scripts', 'tests', 'package/freshtomato-ui/files']
 
 
