@@ -2,13 +2,14 @@
 
 日期：2026-12-19。环境：Windows，Python 3.12.10。
 
-- 32 项 Python 单元/HTTP 测试通过，覆盖 UCI 转换、完整校验后保存、错误拒绝、已有手工配置保护、登录与 CSRF、预览不写系统、LuCI 移除入口、模板解析、计划任务和简体中文界面。
+- 42 项 Python 单元/HTTP 测试通过，覆盖 UCI 转换、完整校验后保存、错误拒绝、已有手工配置保护、登录与 CSRF、预览不写系统、LuCI 移除入口、模板解析、计划任务、简体中文界面、DMZ、UPnP 和 DDNS。
 - 计划任务：验证保存时生成单行转义 UCI 命令、标记块 crontab、保留块外手工任务、0600 脚本文件、CRLF 归一化、禁用后清理与保留手工 cron、各类非法输入在调用 UCI 前拒绝，以及损坏的 crontab 标记在写入前拒绝；HTTP 测试确认原版计划任务页面以可写适配模式返回。
 - 简体中文界面：测试校验注入的 `<script src="/zh-cn.js">`、`<html lang="zh-CN">`、登录后可读取 `/zh-cn.js`（`application/javascript; charset=utf-8`），以及词典为可解析 JSON、条目多于 500、每项键值均为非空字符串、不含 `</script` 和未替换占位符，并抽查关键术语。
 - 176 个 FreshTomato 原始资源已按 Git blob 校验；检查的 GUI 提交为 `b9c271e7f09e9fe9d45560c9fddb91261e1964c4`。构建工作流默认仍获取运行时最新提交；汉化不修改这些文件。
 - 全部 104 个原始 ASP/JSX 模板，以及生成的广告过滤页面别名，均能完成服务端解析。此项不代表每个页面的后端已实现，也不代表每个页面已完成浏览器验收。
 - 浏览器验证：演示登录、原版概览与网络页面、原版严格解码器处理状态 Ajax 和服务状态 Ajax、未修改网络配置时序列化不产生虚假设置变化、不调用 NVRAM Shell 辅助命令。
 - 汉化浏览器验证：用 Edge 无头模式加载 `basic-ident.asp`、`status-overview.asp`、`admin-sched.asp`、`basic-network.asp`、`advanced-firewall.asp`、`forward-basic.asp`、`nas-ftp.asp`、`vpn-wireguard.asp`、`basic-ipv6.asp`、`advanced-wireless.asp`、`tools-shell.asp` 的渲染结果，页面标题、菜单、按钮、标签和说明文本均为简体中文；仍为英文的可见文本仅剩技术专名（如 `Wiki`、`FWMark`、`Kill Switch`）与保留的国家代码，数量为个位数。
+- DMZ/UPnP/DDNS：测试覆盖 DMZ 端口补集（默认排除 22/80/443）、源地址白名单、禁用后删除旧节、导出回页面；UPnP 位掩码与 `internal_iface` 列表、无 LAN 时拒绝、自定义配置拒绝、导出回页面；DDNS 打包串拆解为 `ddns` 服务节、未映射服务商与自定义取址拒绝、导出回页面。这些写入路径未在真实 OpenWrt 上执行。
 - actionlint 1.7.12 对 `.github/workflows/build.yml` 检查通过；Python 源码编译检查通过。
 
 **未执行：** 本次计划任务与汉化改动后的 GitHub Actions 实际构建与 QEMU 启动仍待新提交验证；Linux 目标上的 UCI 集成、真实网络转发、UEFI 启动、路由器实机验收也未执行。汉化词典是人工整理的结果，未逐条经过母语者审校；动态生成的错误文本若不在词典中会保持英文。工作流已编写这些检查中的一部分，但不能将“已编写检查”当成“检查已经通过”。

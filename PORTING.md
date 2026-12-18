@@ -20,6 +20,12 @@
 
 `files/zh-cn.js` 是简体中文运行时翻译层，由 `template.py` 注入每个 `.asp` 页面的 `<head>`（同时把 `<html lang>` 改为 `zh-CN`），由 `server.py` 在登录后提供 `/zh-cn.js`。词典为英文原文到简体中文的对象字面量，覆盖菜单、页面标题、字段标签、选项、按钮、状态提示、帮助段落和对话框文本；翻译保留首尾空白与占位符，跳过 `script`/`style`/`code`/`pre`/`textarea` 的正文，但会翻译 `textarea` 的 `placeholder`。`MutationObserver` 处理之后动态插入的节点与属性，`alert`/`confirm`/`prompt` 被包装为自动翻译。`upstream-www` 下的上游文件保持逐字节一致。
 
+DMZ 写入 `firewall.ft_dmz_0`（DNAT、`src wan`、`dest lan`、`tcp udp`、`dest_ip`）；保存时先删除同名旧节。选择“保留路由器远程访问”时，`src_dport` 以补集形式列出所有端口，跳过 22 和界面自身端口，这依赖 `/etc/config/freshtomato` 的 `ui` 端口值。源地址白名单以 `add_list ...src_ip` 写入并限制 16 条。
+
+UPnP/PCP 写入 `/etc/config/upnpd`：`enabled`、`enable_upnp`、`enable_natpmp` 由 Tomato 的位掩码拆分，`secure_mode` 取反“允许第三方转发”，`internal_iface` 只列已启用且被勾选的 LAN 桥。没有安装 `miniupnpd` 时写入会成功但服务无法重启，页面状态会显示为未运行。
+
+DDNS 将 Tomato 的 `ddnsxN` 打包串（7 段 `<` 分隔）拆解为 `/etc/config/ddns` 的 `config service 'ft_ddnsN'`：`service_name`、`domain`、`username`、`password`、`interface wan`、`ip_source interface`、`ip_interface wan`、`check_interval`/`force_interval`、`use_https 1`。反向读取时把已映射的 `service_name` 还原为 Tomato 服务商 id，未映射的自定义条目按 `custom` 回填。多 WAN、OpenDNS 作 DNS、通配符/MX、自定义取址接口和未映射服务商均整次拒绝。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

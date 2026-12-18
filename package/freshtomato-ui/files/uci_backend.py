@@ -116,6 +116,49 @@ def decode_value(text):
     return "".join(result)
 
 
+DMZ_FIELDS = {"dmz_enable", "dmz_ipaddr", "dmz_sip", "dmz_ra"}
+DMZ_SECTION = "ft_dmz_"
+
+UPNP_FIELDS = {"upnp_enable", "upnp_secure", "upnp_lan", "upnp_lan1", "upnp_lan2", "upnp_lan3", "upnp_custom"}
+UPNP_BRIDGES = (("upnp_lan", "lan"), ("upnp_lan1", "lan1"), ("upnp_lan2", "lan2"), ("upnp_lan3", "lan3"))
+
+DDNS_FIELDS = ({f"ddnsx{i}" for i in range(4)}
+               | {f"ddnsx{i}_{k}" for i in range(4) for k in ("ip", "cktime", "save", "opendns", "cache")}
+               | {"ddnsx_custom_if"})
+# Tomato provider id -> (ddns-scripts service_name, needs update_url)
+DDNS_PROVIDERS = {
+    "changeip": ("changeip.com", False),
+    "cloudflare": ("cloudflare.com-v4", False),
+    "dnsexit": ("dnsexit.com", False),
+    "dnsomatic": ("dnsomatic.com", False),
+    "duckdns": ("duckdns.org", False),
+    "dyndns": ("dyndns.org", False),
+    "easydns": ("easydns.com", False),
+    "enom": (None, True),
+    "afraid": ("afraid.org-keyauth", False),
+    "namecheap": ("namecheap.com", False),
+    "noip": ("no-ip.com", False),
+    "opendns": ("opendns.com", False),
+    "ovh": ("ovh.com", False),
+    "pairdomains": (None, True),
+    "pubyun": ("3322.org", False),
+    "zoneedit": ("zoneedit.com", False),
+}
+
+
+def port_ranges(exclude):
+    """Complement of the excluded ports within 1..65535 as firewall src_dport values."""
+    ranges = []
+    start = 1
+    for port in sorted(exclude):
+        if port > start:
+            ranges.append((start, port - 1))
+        start = max(start, port + 1)
+    if start <= 65535:
+        ranges.append((start, 65535))
+    return [str(a) if a == b else f"{a}-{b}" for a, b in ranges]
+
+
 SCHEDULE_KEYS = ("rboot", "rcon", "c1", "c2", "c3", "c4", "c5")
 COMMAND_KEYS = ("c1", "c2", "c3", "c4", "c5")
 SCHEDULE_FIELDS = {f"sch_{key}" for key in SCHEDULE_KEYS} | {f"sch_{key}_cmd" for key in COMMAND_KEYS}
@@ -517,6 +560,56 @@ class Backend:
                                        scalar(rule.get("src_ip", "")), scalar(rule.get("src_dport", "")).replace("-", ":"),
                                        scalar(rule.get("dest_port", "")), scalar(rule.get("dest_ip", "")), scalar(rule.get("name", ""))]))
         nv["portforward"] = ">".join(forwards) + (">" if forwards else "")
+        dmz = next((data for name, data in self.sections("firewall", "redirect") if name.startswith(DMZ_SECTION)), None)
+        if dmz:
+            sources = dmz.get("src_ip", "")
+            nv.update({"dmz_enable": "1" if scalar(dmz.get("enabled", "1")) != "0" else "0",
+                       "dmz_ipaddr": scalar(dmz.get("dest_ip", "0")),
+                       "dmz_sip": ", ".join(sources) if isinstance(sources, list) else scalar(sources),
+                       "dmz_ra": "1" if scalar(dmz.get("ft_keep_ra", "1")) == "1" else "0"})
+        else:
+            nv.update({"dmz_enable": "0", "dmz_ipaddr": "0", "dmz_sip": "", "dmz_ra": "1"})
+        upnp = self.first("upnpd", "upnpd")
+        if upnp:
+            flags = 0
+            if scalar(self.get("upnpd", upnp, "enable_upnp", "1")) != "0":
+                flags |= 1
+            if scalar(self.get("upnpd", upnp, "enable_natpmp", "1")) != "0":
+                flags |= 2
+            nv["upnp_enable"] = str(flags)
+            nv["upnp_secure"] = "1" if scalar(self.get("upnpd", upnp, "secure_mode", "1")) != "0" else "0"
+            internal = self.config.get("upnpd", {}).get(upnp, {}).get("internal_iface", "lan")
+            names = internal if isinstance(internal, list) else [internal]
+            for field, lan in UPNP_BRIDGES:
+                nv[field] = "1" if lan in names else "0"
+            nv["upnp_custom"] = ""
+        else:
+            nv.update({"upnp_enable": "0", "upnp_secure": "1", "upnp_custom": ""})
+            for field, _ in UPNP_BRIDGES:
+                nv[field] = "0"
+        reverse = {name: key for key, (name, _) in DDNS_PROVIDERS.items() if name}
+        for index in range(4):
+            suffix = str(index)
+            section = "ft_ddns" + str(index + 1)
+            nv["ddnsx" + suffix] = ""
+            nv["ddnsx" + suffix + "_ip"] = "wan"
+            nv["ddnsx" + suffix + "_cktime"] = ""
+            nv["ddnsx" + suffix + "_save"] = "0"
+            nv["ddnsx" + suffix + "_opendns"] = "0"
+            nv["ddnsx" + suffix + "_cache"] = ""
+            data = self.config.get("ddns", {}).get(section)
+            if not data:
+                continue
+            service_name = scalar(data.get("service_name", ""))
+            update_url = scalar(data.get("update_url", ""))
+            provider = reverse.get(service_name, "custom")
+            identity = scalar(data.get("username", "")) + ":" + scalar(data.get("password", ""))
+            nv["ddnsx" + suffix] = "<".join([provider, identity, scalar(data.get("domain", "")),
+                                             "0", "0", "0", update_url if provider == "custom" else ""])
+            nv["ddnsx" + suffix + "_ip"] = scalar(data.get("ip_source", "wan")) or "wan"
+            nv["ddnsx" + suffix + "_cktime"] = scalar(data.get("check_interval", ""))
+            nv["ddnsx" + suffix + "_save"] = "1"
+        nv["ddnsx_custom_if"] = "br0"
         for key, value in self.scheduler_state().items():
             nv["sch_" + key] = value
         return nv
@@ -537,7 +630,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -711,6 +804,139 @@ class Backend:
                         if value:
                             setopt("firewall", section, key, value)
             schedule_plan = None
+            if DMZ_FIELDS & changes.keys():
+                enabled = int(integer(nv["dmz_enable"], 0, 1))
+                address = ipv4(nv["dmz_ipaddr"]) if enabled else ""
+                if enabled and address == "0.0.0.0":
+                    raise ValueError("启用 DMZ 时必须填写目标地址")
+                sources = []
+                for part in re.split(r"[,\s]+", nv["dmz_sip"].strip()):
+                    if part:
+                        sources.append(str(ipaddress.IPv4Network(part, strict=False)))
+                if len(sources) > 16:
+                    raise ValueError("DMZ 源地址限制条目过多")
+                keep_remote = int(integer(nv["dmz_ra"], 0, 1))
+                ui = self.config.get("freshtomato", {}).get("main", {})
+                excluded = set()
+                if keep_remote:
+                    excluded = {22, int(integer(ui.get("http_port", "80"), 1, 65535)),
+                                int(integer(ui.get("port", "443"), 1, 65535))}
+                existing = [name for name, _ in self.sections("firewall", "redirect") if name.startswith(DMZ_SECTION)]
+                for name in existing:
+                    delete("firewall", name)
+                if enabled:
+                    section = DMZ_SECTION + "0"
+                    commands.append(f"set firewall.{section}=redirect")
+                    for key, value in {"name": "FreshTomato DMZ", "target": "DNAT", "src": "wan",
+                                       "dest": "lan", "family": "ipv4", "enabled": "1", "proto": "tcp udp",
+                                       "dest_ip": address, "ft_keep_ra": str(keep_remote)}.items():
+                        setopt("firewall", section, key, value)
+                    for source in sources:
+                        commands.append(f"add_list firewall.{section}.src_ip={q(source)}")
+                        packages.add("firewall")
+                    # No port restriction forwards every port. Keeping remote access leaves
+                    # the router's own administration ports out of the redirected range.
+                    for value in port_ranges(excluded):
+                        commands.append(f"add_list firewall.{section}.src_dport={q(value)}")
+                        packages.add("firewall")
+            if UPNP_FIELDS & changes.keys():
+                flags = int(integer(nv["upnp_enable"], 0, 3))
+                secure = int(integer(nv["upnp_secure"], 0, 1))
+                if nv.get("upnp_custom", "").strip():
+                    raise Unsupported("UPnP 自定义配置尚未移植，未保存")
+                bridges = [lan for field, lan in UPNP_BRIDGES
+                           if nv.get(field) == "1" and (field == "upnp_lan" or self.config.get("network", {}).get(lan))]
+                if flags and not bridges:
+                    raise ValueError("启用 UPnP IGD 或 PCP/NAT-PMP 时必须选择至少一个已启用的 LAN")
+                if "upnpd" not in self.config:
+                    commands.append("set upnpd.config=upnpd")
+                    packages.add("upnpd")
+                section = self.first("upnpd", "config") or "config"
+                for key, value in {"enabled": "1" if flags else "0",
+                                   "enable_upnp": "1" if flags & 1 else "0",
+                                   "enable_natpmp": "1" if flags & 2 else "0",
+                                   "secure_mode": str(secure),
+                                   "external_iface": "wan", "upnp_lease_file": "/var/run/miniupnpd.leases",
+                                   "upnp_lease_file6": "/var/run/miniupnpd.leases6"}.items():
+                    setopt("upnpd", section, key, value)
+                delete("upnpd", section, "internal_iface")
+                for lan in bridges:
+                    commands.append(f"add_list upnpd.{section}.internal_iface={q(lan)}")
+                    packages.add("upnpd")
+            if DDNS_FIELDS & changes.keys():
+                if "ddnsx_custom_if" in changes and nv["ddnsx_custom_if"] not in {"", "br0"}:
+                    raise Unsupported("DDNS 自定义取址接口尚未移植，未保存")
+                plan = []
+                for index in range(4):
+                    suffix = str(index)
+                    row = nv.get("ddnsx" + suffix, "")
+                    ip_source = nv.get("ddnsx" + suffix + "_ip", "wan") or "wan"
+                    if not row:
+                        plan.append(None)
+                        continue
+                    parts = row.split("<")
+                    if len(parts) != 7:
+                        raise ValueError("DDNS 配置格式不正确")
+                    provider, identity, domain, wildcard, mx, backup_mx, custom = parts
+                    if provider == "":
+                        plan.append(None)
+                        continue
+                    if provider not in DDNS_PROVIDERS and provider != "custom":
+                        raise Unsupported("此 DDNS 服务商尚未映射到 OpenWrt：" + provider)
+                    service_name, needs_url = DDNS_PROVIDERS.get(provider, (None, True))
+                    if provider == "custom":
+                        custom = custom.strip()
+                        if not re.fullmatch(r"https?://[^\s]+", custom):
+                            raise ValueError("自定义 DDNS 更新地址必须是 http(s) URL")
+                        if len(custom) > 512:
+                            raise ValueError("DDNS 更新地址过长")
+                        service_name = "custom"
+                    elif needs_url:
+                        raise Unsupported("此 DDNS 服务商需要自定义更新地址，尚未支持")
+                    if nv.get("ddnsx" + suffix + "_opendns", "0") not in {"", "0"}:
+                        raise Unsupported("OpenDNS 用作 DNS 服务器尚未移植，未保存")
+                    if wildcard not in {"", "0"} or mx not in {"", "0"} or backup_mx not in {"", "0"}:
+                        raise Unsupported("DDNS 通配符/MX 选项尚未移植，未保存")
+                    username, _, password = identity.partition(":")
+                    domain = hostname(domain.strip()) if domain.strip() else ""
+                    if not domain:
+                        raise ValueError("启用的 DDNS 必须填写域名")
+                    source = ip_source
+                    if source.startswith("@") or source.startswith("failover") or source.startswith("custom"):
+                        raise Unsupported("DDNS 自定义取址方式尚未移植，未保存")
+                    if source not in {"wan", "wan2", "wan3", "wan4"}:
+                        raise ValueError("DDNS 取址接口不正确")
+                    if source != "wan":
+                        raise Unsupported("多 WAN DDNS 尚未移植，未保存")
+                    if len(username) > 128 or len(password) > 128:
+                        raise ValueError("DDNS 用户名或密码过长")
+                    check = nv.get("ddnsx" + suffix + "_cktime", "")
+                    interval = integer(check, 5, 99999) if check else "10"
+                    plan.append({"service_name": service_name, "domain": domain, "username": username,
+                                 "password": password, "interval": interval, "custom": custom
+                                 if provider == "custom" else ""})
+                if "ddns" not in self.config:
+                    commands.append("set ddns.@service[0]=service")
+                    packages.add("ddns")
+                for index, entry in enumerate(plan):
+                    section = "ft_ddns" + str(index + 1)
+                    if entry is None:
+                        delete("ddns", section)
+                        continue
+                    commands.append(f"set ddns.{section}=service")
+                    packages.add("ddns")
+                    options = {"service_name": entry["service_name"], "domain": entry["domain"],
+                               "username": entry["username"], "password": entry["password"],
+                               "interface": "wan", "ip_source": "interface", "ip_interface": "wan",
+                               "check_interval": entry["interval"], "force_interval": entry["interval"],
+                               "use_https": "1", "enabled": "1"}
+                    if entry["custom"]:
+                        options["update_url"] = entry["custom"]
+                    for key, value in options.items():
+                        if value != "":
+                            setopt("ddns", section, key, value)
+                        else:
+                            delete("ddns", section, key)
             if SCHEDULE_FIELDS & changes.keys():
                 schedule_state = {key: nv.get("sch_" + key, "") for key in SCHEDULE_KEYS}
                 schedule_state.update({key + "_cmd": nv.get("sch_" + key + "_cmd", "") for key in COMMAND_KEYS})
@@ -744,9 +970,11 @@ class Backend:
     def reload_services(self, packages):
         if self.demo:
             return
-        for package, service in (("dhcp", "dnsmasq"), ("firewall", "firewall"), ("system", "system"), ("system", "sysntpd"), ("network", "network")):
+        for package, service in (("dhcp", "dnsmasq"), ("firewall", "firewall"), ("system", "system"),
+                                 ("system", "sysntpd"), ("network", "network"),
+                                 ("ddns", "ddns"), ("upnpd", "miniupnpd")):
             if package in packages and Path("/etc/init.d/" + service).exists():
-                run(["/etc/init.d/" + service, "reload"], timeout=40)
+                run(["/etc/init.d/" + service, "restart" if package in {"ddns", "upnpd"} else "reload"], timeout=40)
         if "network" in packages:
             # Let the success response finish before the LAN address/listener changes.
             subprocess.Popen(["/etc/init.d/freshtomato", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

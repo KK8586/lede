@@ -128,6 +128,110 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("set system.ntp.enable_server='1'", script)
         self.assertEqual(packages, {"system"})
 
+    def test_dmz_redirects_every_port_except_router_admin_ports(self):
+        script, packages = self.script({"dmz_enable": "1", "dmz_ipaddr": "192.168.1.50", "dmz_sip": "", "dmz_ra": "1"})
+        self.assertIn("set firewall.ft_dmz_0=redirect", script)
+        self.assertIn("set firewall.ft_dmz_0.dest_ip='192.168.1.50'", script)
+        self.assertIn("add_list firewall.ft_dmz_0.src_dport='1-21'", script)
+        self.assertIn("add_list firewall.ft_dmz_0.src_dport='23-79'", script)
+        self.assertIn("add_list firewall.ft_dmz_0.src_dport='81-442'", script)
+        self.assertIn("add_list firewall.ft_dmz_0.src_dport='444-65535'", script)
+        self.assertEqual(packages, {"firewall"})
+
+    def test_dmz_source_restriction_and_disable_cleanup(self):
+        script, _ = self.script({"dmz_enable": "1", "dmz_ipaddr": "192.168.1.50", "dmz_sip": "1.1.1.1, 2.2.0.0/16", "dmz_ra": "0"})
+        self.assertIn("add_list firewall.ft_dmz_0.src_ip='1.1.1.1/32'", script)
+        self.assertIn("add_list firewall.ft_dmz_0.src_ip='2.2.0.0/16'", script)
+        self.assertIn("add_list firewall.ft_dmz_0.src_dport='1-65535'", script)
+        self.uci.config.setdefault("firewall", {})["ft_dmz_0"] = {".type": "redirect", "dest_ip": "192.168.1.50"}
+        self.backend.refresh()
+        script, _ = self.script({"dmz_enable": "0", "dmz_ipaddr": "192.168.1.50", "dmz_sip": "", "dmz_ra": "1"})
+        self.assertIn("delete firewall.ft_dmz_0", script)
+        self.assertNotIn("set firewall.ft_dmz_0=redirect", script)
+
+    def test_upnp_enable_writes_miniupnpd_config(self):
+        script, packages = self.script({"upnp_enable": "3", "upnp_secure": "1", "upnp_lan": "1",
+                                        "upnp_lan1": "0", "upnp_lan2": "0", "upnp_lan3": "0", "upnp_custom": ""})
+        self.assertIn("set upnpd.config=upnpd", script)
+        self.assertIn("set upnpd.config.enabled='1'", script)
+        self.assertIn("set upnpd.config.enable_upnp='1'", script)
+        self.assertIn("set upnpd.config.enable_natpmp='1'", script)
+        self.assertIn("set upnpd.config.secure_mode='1'", script)
+        self.assertIn("add_list upnpd.config.internal_iface='lan'", script)
+        self.assertEqual(packages, {"upnpd"})
+
+    def test_upnp_requires_a_lan_and_rejects_custom_config(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"upnp_enable": "1", "upnp_secure": "1", "upnp_lan": "0",
+                               "upnp_lan1": "0", "upnp_lan2": "0", "upnp_lan3": "0", "upnp_custom": ""})
+        self.assertFalse(self.uci.calls)
+        with self.assertRaises(Unsupported):
+            self.backend.save({"upnp_enable": "1", "upnp_secure": "1", "upnp_lan": "1",
+                               "upnp_lan1": "0", "upnp_lan2": "0", "upnp_lan3": "0", "upnp_custom": "ext_iface=x"})
+        self.assertFalse(self.uci.calls)
+
+    def test_upnp_state_is_exported_back_to_the_page(self):
+        self.uci.config["upnpd"] = {"config": {".type": "upnpd", "enabled": "1", "enable_upnp": "0",
+                                               "enable_natpmp": "1", "secure_mode": "0",
+                                               "internal_iface": ["lan"]}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["upnp_enable"], "2")
+        self.assertEqual(nv["upnp_secure"], "0")
+        self.assertEqual(nv["upnp_lan"], "1")
+        self.assertEqual(nv["upnp_lan1"], "0")
+
+    def test_ddns_client_writes_native_ddns_scripts_section(self):
+        script, packages = self.script({"ddnsx0": "dyndns<user:pass<example.dyndns.org<0<0<0<",
+                                        "ddnsx0_ip": "wan", "ddnsx0_cktime": "",
+                                        "ddnsx0_save": "1", "ddnsx0_opendns": "0", "ddnsx0_cache": "",
+                                        "ddnsx_custom_if": "br0"})
+        self.assertIn("set ddns.ft_ddns1=service", script)
+        self.assertIn("set ddns.ft_ddns1.service_name='dyndns.org'", script)
+        self.assertIn("set ddns.ft_ddns1.domain='example.dyndns.org'", script)
+        self.assertIn("set ddns.ft_ddns1.username='user'", script)
+        self.assertIn("set ddns.ft_ddns1.ip_interface='wan'", script)
+        self.assertIn("set ddns.ft_ddns1.check_interval='10'", script)
+        self.assertEqual(packages, {"ddns"})
+
+    def test_ddns_rejects_unmapped_provider_and_custom_address_source(self):
+        base = {"ddnsx0": "heipv6tb<user:key<tunnel<0<0<0<", "ddnsx0_ip": "wan",
+                "ddnsx0_cktime": "", "ddnsx0_save": "1", "ddnsx0_opendns": "0", "ddnsx0_cache": ""}
+        with self.assertRaises(Unsupported):
+            self.backend.save(base)
+        self.assertFalse(self.uci.calls)
+        with self.assertRaises(Unsupported):
+            self.backend.save({"ddnsx1": "duckdns<:token<myhost<0<0<0<", "ddnsx1_ip": "@1",
+                               "ddnsx1_cktime": "30", "ddnsx1_save": "1", "ddnsx1_opendns": "0",
+                               "ddnsx1_cache": ""})
+        self.assertFalse(self.uci.calls)
+
+    def test_ddns_state_is_exported_back_to_the_page(self):
+        self.uci.config["ddns"] = {"ft_ddns1": {".type": "service", "service_name": "duckdns.org",
+                                               "domain": "myhost", "username": "", "password": "token",
+                                               "ip_source": "wan", "check_interval": "15", "enabled": "1"}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["ddnsx0"], "duckdns<:token<myhost<0<0<0<")
+        self.assertEqual(nv["ddnsx0_cktime"], "15")
+        self.assertEqual(nv["ddnsx0_save"], "1")
+        self.assertEqual(nv["ddnsx1"], "")
+
+    def test_dmz_requires_target_address(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"dmz_enable": "1", "dmz_ipaddr": "0.0.0.0", "dmz_sip": "", "dmz_ra": "1"})
+        self.assertFalse(self.uci.calls)
+
+    def test_dmz_state_is_exported_back_to_the_page(self):
+        self.uci.config.setdefault("firewall", {})["ft_dmz_0"] = {
+            ".type": "redirect", "target": "DNAT", "src": "wan", "dest": "lan", "proto": "tcp udp",
+            "src_dport": ["1-21", "23-65535"], "dest_ip": "192.168.1.50", "ft_keep_ra": "1"}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["dmz_enable"], "1")
+        self.assertEqual(nv["dmz_ipaddr"], "192.168.1.50")
+        self.assertEqual(nv["dmz_ra"], "1")
+
 
 class SchedulerTests(unittest.TestCase):
     def setUp(self):
