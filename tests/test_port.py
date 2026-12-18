@@ -345,6 +345,58 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["log_remoteip"], "log.example")
 
 
+    def test_samba_shares_write_samba4_sections(self):
+        script, packages = self.script({"smbd_enable": "1", "smbd_user": "", "smbd_passwd": "",
+                                        "smbd_protocol": "1", "smbd_wgroup": "HOME", "smbd_cpage": "",
+                                        "smbd_custom": "", "smbd_autoshare": "0", "smbd_master": "0",
+                                        "smbd_wins": "0", "smbd_ifnames": "br0", "gro_disable": "0",
+                                        "smbd_shares": "media</mnt/media<Movies<1<0>backup</mnt/backup<<0<1"})
+        self.assertIn("set samba4.@samba[0].enabled='1'", script)
+        self.assertIn("set samba4.@samba[0].interface='br0'", script)
+        self.assertIn("set samba4.@samba[0].workgroup='HOME'", script)
+        self.assertIn("set samba4.@samba[0].server_min_protocol='SMB2'", script)
+        self.assertIn("set samba4.ft_share_0=sambashare", script)
+        self.assertIn("set samba4.ft_share_0.path='/mnt/media'", script)
+        self.assertIn("set samba4.ft_share_0.read_only='0'", script)
+        self.assertIn("set samba4.ft_share_0.guest_ok='1'", script)
+        self.assertIn("set samba4.ft_share_1.browseable='0'", script)
+        self.assertEqual(packages, {"samba4"})
+
+    def test_samba_rejects_authentication_without_credentials(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"smbd_enable": "2", "smbd_user": "", "smbd_passwd": "", "smbd_protocol": "1",
+                               "smbd_wgroup": "HOME", "smbd_custom": "", "smbd_autoshare": "0",
+                               "smbd_master": "0", "smbd_wins": "0", "smbd_ifnames": "br0", "gro_disable": "0",
+                               "smbd_shares": ""})
+        self.assertFalse(self.uci.calls)
+
+    def test_samba_rejects_manual_shares_and_custom_config(self):
+        self.uci.config["samba4"] = {"manual": {".type": "sambashare", "name": "x", "path": "/srv"}}
+        with self.assertRaises(Unsupported):
+            self.backend.save({"smbd_enable": "1", "smbd_user": "", "smbd_passwd": "", "smbd_protocol": "1",
+                               "smbd_wgroup": "HOME", "smbd_custom": "", "smbd_autoshare": "0",
+                               "smbd_master": "0", "smbd_wins": "0", "smbd_ifnames": "br0", "gro_disable": "0",
+                               "smbd_shares": ""})
+        self.assertFalse(self.uci.calls)
+        self.uci.config["samba4"] = {}
+        self.backend.refresh()
+        with self.assertRaises(Unsupported):
+            self.backend.save({"smbd_enable": "1", "smbd_custom": "browseable = yes", "smbd_protocol": "1",
+                               "smbd_wgroup": "HOME", "smbd_autoshare": "0", "smbd_master": "0",
+                               "smbd_wins": "0", "smbd_ifnames": "br0", "gro_disable": "0", "smbd_shares": ""})
+
+    def test_samba_state_is_exported_back_to_the_page(self):
+        self.uci.config["samba4"] = {
+            "@samba[0]": {".type": "samba", "enabled": "1", "interface": "br0", "workgroup": "HOME",
+                          "server_min_protocol": "SMB2"},
+            "ft_share_0": {".type": "sambashare", "name": "media", "path": "/mnt/media", "read_only": "0"}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["smbd_enable"], "1")
+        self.assertEqual(nv["smbd_wgroup"], "HOME")
+        self.assertEqual(nv["smbd_ifnames"], "br0")
+        self.assertEqual(nv["smbd_shares"], "media</mnt/media<<1<0")
+
     def test_wan_mac_override_writes_device_section(self):
         script, packages = self.script({"wan_mac": "AA:BB:CC:DD:EE:01"})
         self.assertIn("set network.wan.macaddr='aa:bb:cc:dd:ee:01'", script)

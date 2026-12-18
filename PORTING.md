@@ -34,6 +34,8 @@ DDNS 将 Tomato 的 `ddnsxN` 打包串（7 段 `<` 分隔）拆解为 `/etc/conf
 
 WAN MAC 页面只支持修改 `wan_mac`：写入承载 WAN 的 `config device` 节（`macaddr`），空值删除该选项。校验 6 组十六进制并以最低位判断单播；无线 MAC 与“恢复出厂 MAC”不适用。改 MAC 需要重启相关设备，页面自身已有确认提示。
 
+Samba 页面把共享表（`名称<目录<描述<访问级别<隐藏`，行间 `>`）转换为 `/etc/config/samba4`：全局节写 `enabled`、`interface`、`workgroup`、`description`、`homes 0`、`server_min_protocol`；共享写 `ft_share_N`（`name`、`path`、`read_only`、`guest_ok`、`create_mask 0644`、`dir_mask 0755`、可选 `browseable 0` 与 `comment`）。`smbd_enable=1` 为免认证（`guest_ok 1`），`=2` 为需要用户名密码（写入 `users`，且拒绝 `root`）。存在非 `ft_share_*` 的共享时整次拒绝；自动共享 USB 分区、自定义 Samba 配置与客户端代码页没有等价实现。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |

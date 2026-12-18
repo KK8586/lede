@@ -155,6 +155,10 @@ SCRIPT_HOOK_PACKAGES = {"script_init": "init", "script_shut": "halt", "script_fi
 LOG_FIELDS = {"log_file", "log_file_size", "log_file_keep", "log_file_custom", "log_file_path",
               "log_dropdups", "log_remote", "log_remoteip", "log_remoteport", "log_min_level"}
 MAC_FIELDS = {"wan_mac"}
+SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smbd_wgroup",
+                "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
+                "smbd_ifnames", "smbd_shares", "gro_disable"}
+SAMBA_SECTION = "ft_share_"
 # Tomato log level 1..8 (emerg..debug) -> kernel console loglevel 0..7.
 LOG_LEVELS = {"1": "0", "2": "1", "3": "2", "4": "3", "5": "4", "6": "5", "7": "6", "8": "7"}
 # Tomato's interface labels in the static route grid -> UCI logical interface.
@@ -671,6 +675,30 @@ class Backend:
             nv["ddnsx" + suffix + "_cktime"] = scalar(data.get("check_interval", ""))
             nv["ddnsx" + suffix + "_save"] = "1"
         nv["ddnsx_custom_if"] = "br0"
+        samba = self.config.get("samba4", {})
+        samba_home = samba.get(self.first("samba4", "samba") or "@samba[0]") if samba else None
+        shares = []
+        for section, data in sorted(samba.items()):
+            if data.get(".type") != "sambashare":
+                continue
+            shares.append("<".join([scalar(data.get("name", "")), scalar(data.get("path", "")),
+                                    scalar(data.get("comment", "")), "0" if scalar(data.get("read_only", "1")) != "0" else "1",
+                                    "1" if scalar(data.get("browseable", "1")) == "0" else "0"]))
+        if samba_home:
+            nv.update({"smbd_enable": "1", "smbd_wgroup": scalar(samba_home.get("workgroup", "WORKGROUP")),
+                       "smbd_user": scalar(samba_home.get("users", "")), "smbd_passwd": "",
+                       "smbd_protocol": {"NT1": "0", "SMB2": "1"}.get(scalar(samba_home.get("server_min_protocol", "")), "2"),
+                       "smbd_ifnames": " ".join(samba_home.get("interface", [])) if isinstance(samba_home.get("interface", []), list)
+                       else scalar(samba_home.get("interface", "")),
+                       "smbd_master": "1" if scalar(samba_home.get("domain_master", "0")) == "1" else "0",
+                       "smbd_wins": "0", "smbd_cpage": "", "smbd_custom": "", "smbd_autoshare": "0",
+                       "gro_disable": "0", "smbd_shares": ">".join(shares)})
+            nv["smbd_enable"] = "0" if scalar(samba_home.get("enabled", "1")) == "0" else ("2" if scalar(samba_home.get("users", "")) else "1")
+        else:
+            nv.update({"smbd_enable": "0", "smbd_wgroup": "WORKGROUP", "smbd_user": "", "smbd_passwd": "",
+                       "smbd_protocol": "0", "smbd_ifnames": "", "smbd_master": "0", "smbd_wins": "0",
+                       "smbd_cpage": "", "smbd_custom": "", "smbd_autoshare": "0", "gro_disable": "0",
+                       "smbd_shares": ">".join(shares)})
         routes = []
         for _, route in self.sections("network", "route"):
             name = scalar(route.get("interface", ""))
@@ -735,7 +763,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1120,6 +1148,100 @@ class Backend:
                         else:
                             delete("freshtomato", "scripts", field)
                 script_plan = scripts
+            if SAMBA_FIELDS & changes.keys():
+                mode = integer(nv["smbd_enable"], 0, 2)
+                if nv.get("smbd_custom", "").strip():
+                    raise Unsupported("Samba 自定义配置尚未移植，未保存")
+                if nv.get("smbd_autoshare", "0") not in {"", "0"}:
+                    raise Unsupported("自动共享 USB 分区尚未移植，未保存")
+                shares = []
+                interfaces = []
+                workgroup = "WORKGROUP"
+                user = ""
+                if mode != "0":
+                    seen = set()
+                    for row in filter(None, nv.get("smbd_shares", "").split(">")):
+                        parts = row.split("<")
+                        if len(parts) != 5:
+                            raise ValueError("Samba 共享格式不正确")
+                        name, path, description, access, hidden = parts
+                        name = name.strip()
+                        if not re.fullmatch(r"[A-Za-z0-9_$ \-]{1,32}", name):
+                            raise ValueError("共享名称不合法")
+                        if name.lower() in seen:
+                            raise ValueError("共享名称重复：" + name)
+                        seen.add(name.lower())
+                        if not re.fullmatch(r"/[^\x00-\x1f]{0,255}", path.strip()):
+                            raise ValueError("共享目录必须是绝对路径")
+                        if len(description) > 64:
+                            raise ValueError("共享描述过长")
+                        access = integer(access or "0", 0, 1)
+                        hidden = integer(hidden or "0", 0, 1)
+                        shares.append((name, path.strip(), description, access, hidden))
+                    if len(shares) > 50:
+                        raise ValueError("Samba 共享条目过多")
+                    interfaces = nv.get("smbd_ifnames", "").split()
+                    for value in interfaces:
+                        if not re.fullmatch(r"br[0-3]|lan[0-3]?", value):
+                            raise ValueError("Samba 绑定接口不正确")
+                    workgroup = (nv.get("smbd_wgroup") or "WORKGROUP").strip() or "WORKGROUP"
+                    if not re.fullmatch(r"[A-Za-z0-9_ \-]{1,15}", workgroup):
+                        raise ValueError("工作组名称不合法")
+                    user = (nv.get("smbd_user") or "").strip()
+                    if mode == "2":
+                        if not user or not nv.get("smbd_passwd"):
+                            raise ValueError("启用 Samba 认证时必须设置用户名和密码")
+                        if user.lower() == "root":
+                            raise ValueError("不能使用 root 作为 Samba 用户名")
+                        if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,50}", user):
+                            raise ValueError("Samba 用户名不合法")
+                existing = self.sections("samba4", "sambashare")
+                if any(not section.startswith(SAMBA_SECTION) for section, _ in existing):
+                    raise Unsupported("存在非本界面创建的 Samba 共享，请先通过 SSH 迁移，避免覆盖额外选项")
+                if "samba4" not in self.config:
+                    commands.append("set samba4.@samba[0]=samba")
+                    packages.add("samba4")
+                section = self.first("samba4", "samba") or "@samba[0]"
+                setopt("samba4", section, "enabled", "1" if mode != "0" else "0")
+                if mode == "0":
+                    delete("samba4", section, "interface")
+                    delete("samba4", section, "users")
+                else:
+                    if interfaces:
+                        setopt("samba4", section, "interface", " ".join(interfaces))
+                    else:
+                        delete("samba4", section, "interface")
+                    setopt("samba4", section, "workgroup", workgroup)
+                    setopt("samba4", section, "description", nv.get("router_name", "") or "OpenWrt")
+                    setopt("samba4", section, "homes", "0")
+                    protocol = integer(nv.get("smbd_protocol", "0"), 0, 2)
+                    setopt("samba4", section, "server_min_protocol", {"0": "NT1", "1": "SMB2", "2": "NT1"}[protocol])
+                    if protocol == "1":
+                        setopt("samba4", section, "server_max_protocol", "SMB2")
+                    if nv.get("smbd_master", "0") == "1":
+                        setopt("samba4", section, "domain_master", "1")
+                    else:
+                        delete("samba4", section, "domain_master")
+                    if mode == "2":
+                        setopt("samba4", section, "users", user)
+                    else:
+                        delete("samba4", section, "users")
+                for name, _ in existing:
+                    delete("samba4", name)
+                for index, (name, path, description, access, hidden) in enumerate(shares):
+                    share = SAMBA_SECTION + str(index)
+                    commands.append(f"set samba4.{share}=sambashare")
+                    packages.add("samba4")
+                    setopt("samba4", share, "name", name)
+                    setopt("samba4", share, "path", path)
+                    setopt("samba4", share, "read_only", "1" if access == "0" else "0")
+                    setopt("samba4", share, "guest_ok", "1" if mode == "1" else "0")
+                    setopt("samba4", share, "create_mask", "0644")
+                    setopt("samba4", share, "dir_mask", "0755")
+                    if hidden == "1":
+                        setopt("samba4", share, "browseable", "0")
+                    if description:
+                        setopt("samba4", share, "comment", description)
             if MAC_FIELDS & changes.keys():
                 # Wireless MACs never reach us on x86; only the WAN override is meaningful.
                 for field in ("wl0_hwaddr", "wl1_hwaddr", "wl2_hwaddr"):

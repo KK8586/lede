@@ -29,6 +29,7 @@
 | 系统脚本 | 5 个脚本写入 `/etc/freshtomato/scripts/`（0700，内容同时存入 UCI `freshtomato.scripts`），并生成 `/etc/firewall.user` 引用与 `/etc/hotplug.d/iface/99-freshtomato-wanup`；保存前检查长度上限与 NUL，Linux 上额外用 `sh -n` 做语法检查 |
 | 日志设置 | 写入 `/etc/config/system` 的 `log_file`、`log_size`、远程 `log_ip`/`log_port`/`log_proto`、`conloglevel`；连接日志、Web Monitor、自定义日志文件、dropdups、日志标记仍拒绝 |
 | WAN MAC | 修改 WAN 的 `macaddr`（写入对应 `network` 设备节）；校验 MAC 格式并拒绝组播地址；无线 MAC 与 burn-in 恢复在本目标不可用 |
+| Samba 文件共享 | 共享表写入 `/etc/config/samba4`（`ft_share_N`，名称/路径/只读/隐藏/描述）；`smbd_enable` 映射到 `enabled`，`smbd_ifnames` 映射到 `interface`，协议版本映射到 `server_min_protocol`；无账号的“需要认证”模式、自动共享 USB 分区与自定义配置拒绝保存 |
 | 系统 | 主机名、域名、POSIX 时区、NTP 服务器/开关；计划任务（写入 root crontab 的托管块，保留其他手工任务，自定义命令存为 `/etc/freshtomato/schedules/cN.sh`）；日志读取；重启/关机使用原版菜单的确认操作 |
 | 诊断 | 实时网卡流量、设备表、Ping、Traceroute、WOL、Shell；命令是否可用取决于默认安装包 |
 | 简体中文界面 | 登录后由 `/zh-cn.js` 在浏览器中把原版英文界面翻译为简体中文：约 2500 条词条，覆盖菜单、页面标题、表单标签、选项、按钮、提示与说明文本；WAN、LAN、DHCP、DNS 等专用名词保留英文。不修改上游页面源码，因此仍可逐文件核对来源 |
