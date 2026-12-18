@@ -57,6 +57,14 @@
       alert(error.message || '保存失败，请刷新后重试。');
     }).finally(function () { if (button) button.disabled = false; });
   };
+  // Tomato polls upnp.cgi for the active miniupnpd leases; this port does not
+  // expose that data yet, so keep the page quiet instead of throwing.
+  window.upnp = window.upnp || {
+    running: false,
+    start: function () {},
+    stop: function () {},
+    refresh: function () {}
+  };
   // Physical NVRAM, CFE and board flash metrics do not exist on a PC.
   document.addEventListener('DOMContentLoaded', function () {
     if (location.pathname === '/basic-network.asp') {
