@@ -145,6 +145,27 @@ DDNS_PROVIDERS = {
     "zoneedit": ("zoneedit.com", False),
 }
 
+ROUTE_FIELDS = {"routes_static"}
+ROUTE_SECTION = "ft_route_"
+# Tomato's interface labels in the static route grid -> UCI logical interface.
+ROUTE_IFACES = {"LAN0": "lan", "LAN1": "lan1", "LAN2": "lan2", "LAN3": "lan3",
+                "WAN0": "wan", "WAN1": "wan2", "WAN2": "wan3", "WAN3": "wan4"}
+
+
+def route_iface(label):
+    label = label.strip()
+    if label in ROUTE_IFACES:
+        return ROUTE_IFACES[label]
+    match = re.fullmatch(r"(?:MAN|WAN)(\d+)", label)
+    if match:
+        index = int(match.group(1))
+        return "wan" if index == 0 else "wan" + str(index + 1)
+    match = re.fullmatch(r"LAN(\d+)", label)
+    if match:
+        index = int(match.group(1))
+        return "lan" if index == 0 else "lan" + match.group(1)
+    raise ValueError("路由接口不正确：" + label)
+
 
 def port_ranges(exclude):
     """Complement of the excluded ports within 1..65535 as firewall src_dport values."""
@@ -610,6 +631,27 @@ class Backend:
             nv["ddnsx" + suffix + "_cktime"] = scalar(data.get("check_interval", ""))
             nv["ddnsx" + suffix + "_save"] = "1"
         nv["ddnsx_custom_if"] = "br0"
+        routes = []
+        for _, route in self.sections("network", "route"):
+            name = scalar(route.get("interface", ""))
+            label = {"lan": "LAN0", "lan1": "LAN1", "lan2": "LAN2", "lan3": "LAN3",
+                     "wan": "WAN0"}.get(name)
+            if label is None and re.fullmatch(r"wan[2-4]", name):
+                label = "WAN" + str(int(name[3:]) - 1)
+            if label is None:
+                continue
+            target = scalar(route.get("target", "0.0.0.0"))
+            try:
+                network = ipaddress.IPv4Network(target, strict=False)
+            except ValueError:
+                continue
+            destination = "0.0.0.0" if network.prefixlen == 0 else str(network.network_address)
+            routes.append("<".join([destination, scalar(route.get("gateway", "0.0.0.0")),
+                                    str(network.netmask), scalar(route.get("metric", "0")) or "0",
+                                    label, scalar(route.get("name", ""))]))
+        nv["routes_static"] = ">".join(routes)
+        nv.update({"dhcpc_33": "1", "dhcpc_121": "1", "dr_setting": "0",
+                   "dr_lan_rx": "0", "dr_lan_tx": "0", "dr_wan_rx": "0", "dr_wan_tx": "0"})
         for key, value in self.scheduler_state().items():
             nv["sch_" + key] = value
         return nv
@@ -630,7 +672,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -937,6 +979,49 @@ class Backend:
                             setopt("ddns", section, key, value)
                         else:
                             delete("ddns", section, key)
+            if ROUTE_FIELDS & changes.keys():
+                if nv.get("dhcpc_33", "1") != "1" or nv.get("dhcpc_121", "1") != "1":
+                    raise Unsupported("从 DHCP 接受无类静态路由（选项 33/121）尚未移植，未保存")
+                if nv.get("dr_setting", "0") not in {"", "0"}:
+                    raise Unsupported("路由缓存调整尚未移植，未保存")
+                rows = []
+                seen = set()
+                for row in filter(None, nv["routes_static"].split(">")):
+                    parts = row.split("<")
+                    if len(parts) != 6:
+                        raise ValueError("静态路由格式不正确")
+                    destination, gateway, netmask, metric, iface, name = parts
+                    destination = "0.0.0.0" if destination.strip() in {"", "default"} else destination
+                    network = ipaddress.IPv4Network(destination.strip() + "/" + netmask.strip(), strict=False)
+                    interface = route_iface(iface)
+                    gateway = str(ipaddress.IPv4Address(gateway.strip()))
+                    metric = int(integer(metric.strip() or "0", 0, 4294967295))
+                    if len(name) > 32:
+                        raise ValueError("路由描述不能超过 32 个字符")
+                    key = (interface, str(network))
+                    if key in seen:
+                        raise ValueError("静态路由重复：" + str(network))
+                    seen.add(key)
+                    rows.append((interface, network, gateway, metric, name))
+                if len(rows) > 64:
+                    raise ValueError("静态路由条目过多")
+                existing = self.sections("network", "route")
+                if any(not section.startswith(ROUTE_SECTION) for section, _ in existing):
+                    raise Unsupported("存在非本界面创建的静态路由，请先通过 SSH 迁移，避免覆盖额外选项")
+                for section, _ in existing:
+                    delete("network", section)
+                for index, (interface, network, gateway, metric, name) in enumerate(rows):
+                    section = ROUTE_SECTION + str(index)
+                    commands.append(f"set network.{section}=route")
+                    packages.add("network")
+                    setopt("network", section, "interface", interface)
+                    setopt("network", section, "target", str(network))
+                    if gateway != "0.0.0.0":
+                        setopt("network", section, "gateway", gateway)
+                    if metric:
+                        setopt("network", section, "metric", str(metric))
+                    if name:
+                        setopt("network", section, "name", name)
             if SCHEDULE_FIELDS & changes.keys():
                 schedule_state = {key: nv.get("sch_" + key, "") for key in SCHEDULE_KEYS}
                 schedule_state.update({key + "_cmd": nv.get("sch_" + key + "_cmd", "") for key in COMMAND_KEYS})

@@ -217,6 +217,45 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(nv["ddnsx0_save"], "1")
         self.assertEqual(nv["ddnsx1"], "")
 
+    def test_static_routes_write_network_route_sections(self):
+        script, packages = self.script({"routes_static": "10.0.0.0<192.168.1.254<255.0.0.0<0<LAN0<office>192.168.5.0<0.0.0.0<255.255.255.0<10<WAN0<>"})
+        self.assertIn("set network.ft_route_0=route", script)
+        self.assertIn("set network.ft_route_0.interface='lan'", script)
+        self.assertIn("set network.ft_route_0.target='10.0.0.0/8'", script)
+        self.assertIn("set network.ft_route_0.gateway='192.168.1.254'", script)
+        self.assertIn("set network.ft_route_0.name='office'", script)
+        self.assertIn("set network.ft_route_1.target='192.168.5.0/24'", script)
+        self.assertIn("set network.ft_route_1.metric='10'", script)
+        self.assertNotIn("set network.ft_route_1.gateway", script)
+        self.assertEqual(packages, {"network"})
+
+    def test_static_routes_protect_and_rebuild_managed_sections(self):
+        self.uci.config["network"]["manual_route"] = {".type": "route", "interface": "lan", "target": "10.9.0.0/16"}
+        with self.assertRaises(Unsupported):
+            self.backend.save({"routes_static": "10.0.0.0<192.168.1.254<255.0.0.0<0<LAN0<office>"})
+        self.assertFalse(self.uci.calls)
+        del self.uci.config["network"]["manual_route"]
+        self.uci.config["network"]["ft_route_7"] = {".type": "route", "interface": "lan", "target": "10.7.0.0/16"}
+        self.backend.refresh()
+        script, _ = self.script({"routes_static": "10.0.0.0<192.168.1.254<255.0.0.0<0<LAN0<office>"})
+        self.assertIn("delete network.ft_route_7", script)
+        self.assertIn("set network.ft_route_0.target='10.0.0.0/8'", script)
+
+    def test_static_route_duplicates_are_rejected_before_uci(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"routes_static": "10.0.0.0<192.168.1.254<255.0.0.0<0<LAN0<a>10.0.0.0<192.168.1.253<255.0.0.0<0<LAN0<b>"})
+        self.assertFalse(self.uci.calls)
+
+    def test_static_routes_are_exported_back_to_the_page(self):
+        self.uci.config["network"]["ft_route_0"] = {".type": "route", "interface": "lan",
+                                                   "target": "10.0.0.0/8", "gateway": "192.168.1.254",
+                                                   "name": "office"}
+        self.uci.config["network"]["ft_route_1"] = {".type": "route", "interface": "wan",
+                                                   "target": "192.168.5.0/24", "metric": "10"}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["routes_static"], "10.0.0.0<192.168.1.254<255.0.0.0<0<LAN0<office>192.168.5.0<0.0.0.0<255.255.255.0<10<WAN0<")
+
     def test_dmz_requires_target_address(self):
         with self.assertRaises(ValueError):
             self.backend.save({"dmz_enable": "1", "dmz_ipaddr": "0.0.0.0", "dmz_sip": "", "dmz_ra": "1"})

@@ -26,6 +26,8 @@ UPnP/PCP 写入 `/etc/config/upnpd`：`enabled`、`enable_upnp`、`enable_natpmp
 
 DDNS 将 Tomato 的 `ddnsxN` 打包串（7 段 `<` 分隔）拆解为 `/etc/config/ddns` 的 `config service 'ft_ddnsN'`：`service_name`、`domain`、`username`、`password`、`interface wan`、`ip_source interface`、`ip_interface wan`、`check_interval`/`force_interval`、`use_https 1`。反向读取时把已映射的 `service_name` 还原为 Tomato 服务商 id，未映射的自定义条目按 `custom` 回填。多 WAN、OpenDNS 作 DNS、通配符/MX、自定义取址接口和未映射服务商均整次拒绝。
 
+静态路由把网格行（`目标<网关<掩码<度量<接口<描述`）转换为 `/etc/config/network` 的 `ft_route_N` 节：目标与掩码合并为 CIDR，`0.0.0.0` 网关省略，接口标签 `LAN0`/`WAN0`/`MAN0` 映射到 `lan`/`wan`。存在非 `ft_route_*` 的既有路由节时整次拒绝，避免覆盖手工 `uci add network route`；`dhcpc_33`/`dhcpc_121` 与 `dr_*` 只接受默认值。
+
 ## 仍需进行的工作
 
 | 阶段 | 工作 | 完成依据 |
