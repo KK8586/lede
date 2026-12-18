@@ -25,4 +25,10 @@
 
 **未执行：** 本次计划任务与汉化改动后的 GitHub Actions 实际构建与 QEMU 启动仍待新提交验证；Linux 目标上的 UCI 集成、真实网络转发、UEFI 启动、路由器实机验收也未执行。汉化词典是人工整理的结果，未逐条经过母语者审校；动态生成的错误文本若不在词典中会保持英文。工作流已编写这些检查中的一部分，但不能将“已编写检查”当成“检查已经通过”。
 
+## GitHub Actions 实际结果
+
+- `push` 运行 [50388223433](https://github.com/KK8586/lede/actions/runs/50388223433)：`verify` 成功（下载上游界面、逐文件校验、Python 测试）。
+- `workflow_dispatch` 运行 [50388278662](https://github.com/KK8586/lede/actions/runs/50388278662)（提交 `3280788`）：`verify` 成功；`firmware` 的编译、LuCI 残留检查、QEMU 启动与 HTTPS 登录验证、产物上传全部成功，产出 `lede-x86_64-freshtomato-development`（约 390 MB）。
+- 该产物对应的提交包含简体中文界面、DMZ、UPnP、DDNS 与静态路由；之后新增的访问限制、Samba、IPv6、系统脚本、日志设置、WAN MAC、高级防火墙与带宽限制只经过本地测试与 CI 的 `verify`（[50407657549](https://github.com/KK8586/lede/actions/runs/50407657549)），其固件编译尚未跑完。
+
 当前只交付开发工程，不交付经验证的可刷固件；完整功能范围和限制见 README.md 与 PORTING.md。

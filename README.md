@@ -1,6 +1,6 @@
 # LEDE x86_64 + FreshTomato 界面移植工程
 
-**当前是开发版，尚未完成“整套界面全部功能可用”，也尚未在 GitHub Actions 编译或在路由器实机验证。** 工程包含真实的 FreshTomato 页面导入、独立 HTTPS 管理服务、部分 UCI 配置转换和云编译流程。不能把本仓库当成已经验证可刷的成品固件。
+**当前是开发版，尚未完成“整套界面全部功能可用”。** 工程包含真实的 FreshTomato 页面导入、独立 HTTPS 管理服务、部分 UCI 配置转换和云编译流程。已经有一次 GitHub Actions 完整编译与 QEMU 启动验证（提交 `3280788`，见 [VALIDATION.md](VALIDATION.md)），但仍未在真实路由器硬件上验收，不能把本仓库当成已经验证可刷的成品固件。
 
 不需要在自己的电脑安装 Linux。上传本工程后，编译由 GitHub Actions 的 Ubuntu 环境完成。
 
