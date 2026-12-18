@@ -478,6 +478,60 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_firewall_ping_policy_and_syncookies(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"block_wan": "0", "ne_syncookies": "1", "block_wan_limit": "0",
+                          "block_wan_limit_icmp": "0", "force_igmpv2": "0", "multicast_pass": "0",
+                          "multicast_quickleave": "0", "udpxy_enable": "0", "udpxy_stats": "0",
+                          "udpxy_clients": "0", "udpxy_port": "4022", "udpxy_wanface": "",
+                          "wan_dhcp_pass": "0", "fw_blackhole": "0", "DSCP_fix_enable": "0",
+                          "ne_snat": "0", "nf_loopback": "1", "fw_strict_input": "0",
+                          "multicast_custom": ""})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set firewall.ft_allow_ping=rule", script)
+            self.assertIn("set firewall.ft_allow_ping.icmp_type='echo-request'", script)
+            self.assertIn("set firewall.ft_allow_ping.target='ACCEPT'", script)
+            sysctl = (root / "etc/sysctl.d/10-freshtomato.conf").read_text(encoding="utf-8")
+            self.assertIn("net.ipv4.tcp_syncookies=1", sysctl)
+            uci.config["firewall"]["ft_allow_ping"] = {".type": "rule", "enabled": "1"}
+            backend.refresh()
+            backend.save({"block_wan": "1", "ne_syncookies": "0", "block_wan_limit": "0",
+                          "block_wan_limit_icmp": "0", "force_igmpv2": "0", "multicast_pass": "0",
+                          "multicast_quickleave": "0", "udpxy_enable": "0", "udpxy_stats": "0",
+                          "udpxy_clients": "0", "udpxy_port": "4022", "udpxy_wanface": "",
+                          "wan_dhcp_pass": "0", "fw_blackhole": "0", "DSCP_fix_enable": "0",
+                          "ne_snat": "0", "nf_loopback": "1", "fw_strict_input": "0",
+                          "multicast_custom": ""})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("delete firewall.ft_allow_ping", script)
+            self.assertNotIn("set firewall.ft_allow_ping=rule", script)
+            self.assertFalse((root / "etc/sysctl.d/10-freshtomato.conf").exists())
+
+    def test_firewall_rejects_unported_options(self):
+        with self.assertRaises(Unsupported):
+            self.backend.save({"block_wan": "1", "ne_syncookies": "0", "udpxy_enable": "1",
+                               "block_wan_limit": "0", "block_wan_limit_icmp": "0", "force_igmpv2": "0",
+                               "multicast_pass": "0", "multicast_quickleave": "0", "udpxy_stats": "0",
+                               "udpxy_clients": "0", "udpxy_port": "4022", "udpxy_wanface": "",
+                               "wan_dhcp_pass": "0", "fw_blackhole": "0", "DSCP_fix_enable": "0",
+                               "ne_snat": "0", "nf_loopback": "1", "fw_strict_input": "0",
+                               "multicast_custom": ""})
+        self.assertFalse(self.uci.calls)
+
+    def test_firewall_state_is_exported_back_to_the_page(self):
+        self.uci.config["firewall"]["ft_allow_ping"] = {".type": "rule", "enabled": "1"}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["block_wan"], "0")
+        del self.uci.config["firewall"]["ft_allow_ping"]
+        self.backend.refresh()
+        self.assertEqual(self.backend.nvram()["block_wan"], "1")
+
     def test_samba_shares_write_samba4_sections(self):
         script, packages = self.script({"smbd_enable": "1", "smbd_user": "", "smbd_passwd": "",
                                         "smbd_protocol": "1", "smbd_wgroup": "HOME", "smbd_cpage": "",
@@ -791,6 +845,14 @@ class HttpTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.opener.open(self.base + "/" + endpoint, urllib.parse.urlencode(fields).encode())
             self.assertEqual(error.exception.code, 422)
+
+    def test_upnp_lease_endpoint_is_served(self):
+        self.login()
+        with self.opener.open(self.base + "/upnp.cgi") as response:
+            body = response.read().decode()
+            self.assertEqual(response.status, 200)
+            self.assertIn("s:mupnp_data=", body)
+            self.assertIn("application/javascript", response.headers["Content-Type"])
 
     def test_scheduler_page_is_served_as_writable_partial_page(self):
         self.login()

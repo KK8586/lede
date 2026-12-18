@@ -57,13 +57,32 @@
       alert(error.message || '保存失败，请刷新后重试。');
     }).finally(function () { if (button) button.disabled = false; });
   };
-  // Tomato polls upnp.cgi for the active miniupnpd leases; this port does not
-  // expose that data yet, so keep the page quiet instead of throwing.
-  window.upnp = window.upnp || {
-    running: false,
-    start: function () {},
-    stop: function () {},
-    refresh: function () {}
+  // Tomato polls upnp.cgi for the active miniupnpd leases; this port exposes
+  // the lease file read-only through /upnp.cgi.
+  window.upnp = window.upnp || {};
+  window.upnp.running = false;
+  window.upnp.stop = function () { window.upnp.running = false; };
+  window.upnp.start = function () {
+    if (window.upnp.running) return;
+    window.upnp.running = true;
+    var poll = function () {
+      if (!window.upnp.running) return;
+      fetch('/upnp.cgi', {credentials: 'same-origin'}).then(function (response) {
+        return response.ok ? response.text() : '';
+      }).then(function (text) {
+        try {
+          var payload = decodeData(text, 's:mupnp_data').mupnp_data;
+        } catch (error) {
+          return;
+        }
+        if (typeof window.upnp.refresh === 'function') window.upnp.refresh(payload);
+        window.mupnp_data = payload;
+        if (typeof window.refresh === 'function' && location.pathname === '/forward-upnp.asp') window.refresh();
+      }).catch(function () {}).then(function () {
+        if (window.upnp.running) setTimeout(poll, 5000);
+      });
+    };
+    poll();
   };
   // Physical NVRAM, CFE and board flash metrics do not exist on a PC.
   document.addEventListener('DOMContentLoaded', function () {

@@ -159,6 +159,12 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+FW_FIELDS = {"block_wan", "block_wan_limit", "block_wan_limit_icmp", "ne_syncookies",
+             "force_igmpv2", "multicast_pass", "multicast_quickleave", "udpxy_enable", "udpxy_stats",
+             "udpxy_clients", "udpxy_port", "udpxy_wanface", "wan_dhcp_pass", "fw_blackhole",
+             "DSCP_fix_enable", "ne_snat", "nf_loopback", "fw_strict_input", "multicast_custom"}
+FW_PING_SECTION = "ft_allow_ping"
+SYSCTL_PATH = "etc/sysctl.d/10-freshtomato.conf"
 RRULE_FIELDS = {f"rrule{i}" for i in range(100)} | {"_redirect"}
 RRULE_PREFIX = "ft_rrule_"
 RRULE_STORE = "etc/freshtomato/access"
@@ -864,6 +870,15 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        forward_rule = next((data for name, data in self.sections("firewall", "rule")
+                             if name == FW_PING_SECTION), None)
+        nv.update({"block_wan": "0" if forward_rule and scalar(forward_rule.get("enabled", "1")) != "0" else "1",
+                   "block_wan_limit": "0", "block_wan_limit_icmp": "0",
+                   "ne_syncookies": "1" if read_text(self.root / SYSCTL_PATH).find("net.ipv4.tcp_syncookies=1") >= 0 else "0",
+                   "force_igmpv2": "0", "multicast_pass": "0", "multicast_quickleave": "0",
+                   "udpxy_enable": "0", "udpxy_stats": "0", "udpxy_clients": "0", "udpxy_port": "4022",
+                   "udpxy_wanface": "", "wan_dhcp_pass": "0", "fw_blackhole": "0", "DSCP_fix_enable": "0",
+                   "ne_snat": "0", "nf_loopback": "1", "fw_strict_input": "0", "multicast_custom": ""})
         rrules = []
         for name, data in sorted(self.sections("firewall", "rule"), key=lambda item: item[0]):
             if not name.startswith(RRULE_PREFIX):
@@ -991,7 +1006,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1461,6 +1476,44 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if FW_FIELDS & changes.keys():
+                for field, label in (("block_wan_limit", "ICMP 限速"), ("force_igmpv2", "强制 IGMPv2"),
+                                     ("multicast_pass", "组播直通"), ("multicast_quickleave", "组播快速离开"),
+                                     ("udpxy_enable", "Udpxy"), ("udpxy_stats", "Udpxy 状态页"),
+                                     ("wan_dhcp_pass", "WAN DHCP 直通"), ("fw_blackhole", "黑洞路由"),
+                                     ("DSCP_fix_enable", "DSCP 修复"), ("ne_snat", "SNAT 快速路径"),
+                                     ("fw_strict_input", "严格输入策略")):
+                    if nv.get(field, "0") not in {"", "0"}:
+                        raise Unsupported("防火墙选项尚未移植：" + label)
+                if (nv.get("multicast_custom", "") or "").strip():
+                    raise Unsupported("组播自定义配置尚未移植，未保存")
+                allow_ping = nv.get("block_wan", "1") in {"", "0"}
+                syncookies = nv.get("ne_syncookies", "0") == "1"
+                existing = [(name, data) for name, data in self.sections("firewall", "rule")
+                            if name == FW_PING_SECTION]
+                for name, _ in existing:
+                    delete("firewall", name)
+                if allow_ping:
+                    commands.append("set firewall." + FW_PING_SECTION + "=rule")
+                    packages.add("firewall")
+                    for key, value in {"name": "允许 WAN Ping", "src": "wan", "dest": "device",
+                                       "proto": "icmp", "icmp_type": "echo-request", "target": "ACCEPT",
+                                       "family": "ipv4", "enabled": "1"}.items():
+                        setopt("firewall", FW_PING_SECTION, key, value)
+                sysctl_lines = []
+                if syncookies:
+                    sysctl_lines.append("net.ipv4.tcp_syncookies=1")
+                sysctl_path = self.root / SYSCTL_PATH
+                if sysctl_lines:
+                    data = ("\n".join(sorted(sysctl_lines)) + "\n").encode("utf-8")
+                    if not sysctl_path.exists() or sysctl_path.read_bytes() != data:
+                        sysctl_path.parent.mkdir(parents=True, exist_ok=True)
+                        atomic_write(sysctl_path, data, 0o644)
+                    if os.name != "nt":
+                        run(["sysctl", "-w", "net.ipv4.tcp_syncookies=1"])
+                elif sysctl_path.exists():
+                    sysctl_path.unlink()
+                packages.add("firewall")
             if RRULE_FIELDS & changes.keys():
                 rules = []
                 for index in range(100):

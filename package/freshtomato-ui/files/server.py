@@ -246,8 +246,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/login", self.cookie("", expire=True))
         if path == "/":
             return self.redirect("/status-overview.asp")
-        if path == "/zh-cn.js":
-            return self.respond(Path(__file__).with_name("zh-cn.js").read_bytes(), content_type="application/javascript; charset=utf-8")
+        if path == "/upnp.cgi":
+            leases = []
+            if not self.app.demo:
+                for candidate in ("/var/run/miniupnpd.leases", "/tmp/miniupnpd.leases"):
+                    if Path(candidate).is_file():
+                        for line in read_text(candidate).splitlines():
+                            fields = line.split(":")
+                            if len(fields) >= 5 and fields[0] in {"TCP", "UDP"}:
+                                proto, ext_port, client, int_port, stamp = fields[:5]
+                                desc = fields[5] if len(fields) > 5 else ""
+                                leases.append(f"{proto} {int(ext_port) if ext_port.isdigit() else 0} {client} "
+                                              f"{int(int_port) if int_port.isdigit() else 0} [{stamp}] {desc}")
+                        break
+            return self.respond("s:mupnp_data='" + "\n".join(leases).replace("'", "\\'") + "'\n",
+                                content_type="application/javascript; charset=utf-8")
+        if path == "/zh-cn.js":            return self.respond(Path(__file__).with_name("zh-cn.js").read_bytes(), content_type="application/javascript; charset=utf-8")
         if path.startswith("/cfg/") or path == "/config-backup.tar.gz":
             if self.app.demo:
                 return self.respond("只读预览不会导出配置", 403, "text/plain; charset=utf-8")
