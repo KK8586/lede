@@ -159,6 +159,12 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+ADBLOCK_FIELDS = {"adblock_enable", "adblock_blacklist", "adblock_whitelist", "adblock_path",
+                  "adblock_limit", "adblock_logs", "adblock_blacklist_custom"}
+ADBLOCK_SECTION = "adblock"
+ADBLOCK_SCRIPT = "etc/freshtomato/adblock.sh"
+ADBLOCK_CONF = "/tmp/freshtomato-adblock.conf"
+ADBLOCK_DEFAULT_PATH = "/etc/freshtomato/adblock"
 CT_FIELDS = {"ct_max", "ct_hashsize", "ct_tcp_timeout", "ct_udp_timeout", "ct_timeout", "nf_l7in",
              "nf_sip", "nf_rtsp", "nf_pptp", "nf_h323", "nf_ftp", "ipsec_pass", "nf_ttl", "fw_nat_tuning"}
 CT_SYSCTL = "etc/sysctl.d/10-freshtomato-conntrack.conf"
@@ -351,6 +357,53 @@ def restore_config(root, archive_bytes):
         atomic_write(target, data, 0o600)
         written.append(name)
     return written
+
+
+def _sh(value):
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def adblock_script(entries, whitelist, path, limit, custom):
+    template_path = Path(__file__).resolve().parent / "adblock.sh.in"
+    template = template_path.read_text(encoding="utf-8")
+    base = (path or ADBLOCK_DEFAULT_PATH).replace('"', "").rstrip("/") or ADBLOCK_DEFAULT_PATH
+    fetch = []
+    for index, (url, _description) in enumerate(entries):
+        target = '"$BASE/list%d.txt"' % index
+        temp = target + '.tmp'
+        fetch += [
+            "if [ ! -s %s ]; then" % target,
+            "  if wget -q -O %s %s 2>/dev/null; then :; else rm -f %s; fi" % (temp, _sh(url), temp),
+            "  [ -s %s ] && mv %s %s" % (temp, temp, target),
+            "fi",
+            "if [ -s %s ]; then" % target,
+            "  sed -n 's/^[[:space:]]*\\#.*//; s/^[[:space:]]*//; s/[[:space:]].*$//; /^$/d; s/^/address=\\//; s/$/\\/0.0.0.0/' %s >> \"$OUT\"" % target,
+            "fi",
+        ]
+    if not fetch:
+        fetch = [':']
+    custom_block = ":" if not custom else (
+        "if [ -s \"$BASE/custom.txt\" ]; then\n"
+        "  sed -n 's/^[[:space:]]*\\#.*//; s/^[[:space:]]*//; s/[[:space:]].*$//; /^$/d; s/^/address=\\//; s/$/\\/0.0.0.0/' \"$BASE/custom.txt\" >> \"$OUT\"\n"
+        "fi"
+    )
+    whitelist_block = ":"
+    if whitelist:
+        filters = []
+        for domain in whitelist:
+            escaped = domain.replace("/", "\\/").replace(".", "\\.")
+            filters.append('  sed -i "/^address=\\/%s\\/0\\.0\\.0\\.0$/d" \"$OUT\"' % escaped)
+        whitelist_block = "\n".join(filters)
+    limit_block = ":"
+    if limit:
+        limit_block = ("if [ \"$(wc -c < \"$OUT\")\" -gt %d ]; then\n"
+                       "  logger -t freshtomato 'adblock: generated rules exceed the configured size limit'\n"
+                       "fi" % limit)
+    return (template.replace("__BASE__", '"' + base + '"')
+                    .replace("__FETCH__", "\n".join(fetch))
+                    .replace("__CUSTOM__", custom_block)
+                    .replace("__WHITELIST__", whitelist_block)
+                    .replace("__LIMIT__", limit_block))
 
 
 def bwlimit_script(rules):
@@ -940,6 +993,24 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        adblock = self.config.get("freshtomato", {}).get("adblock", {})
+        if adblock:
+            rows = []
+            for index in range(48):
+                raw = decode_value(scalar(adblock.get("list" + str(index), ""))) if adblock.get("list" + str(index)) else ""
+                if raw:
+                    rows.append(raw)
+            nv.update({"adblock_enable": scalar(adblock.get("enabled", "0")) or "0",
+                       "adblock_blacklist": "".join(row + ">" for row in rows),
+                       "adblock_whitelist": scalar(adblock.get("whitelist", "")),
+                       "adblock_path": scalar(adblock.get("path", "")),
+                       "adblock_limit": scalar(adblock.get("limit", "0")) or "0",
+                       "adblock_logs": scalar(adblock.get("logs", "0")) or "0",
+                       "adblock_blacklist_custom": ""})
+        else:
+            nv.update({"adblock_enable": "0", "adblock_blacklist": "", "adblock_whitelist": "",
+                       "adblock_path": "", "adblock_limit": "0", "adblock_logs": "0",
+                       "adblock_blacklist_custom": ""})
         sysctl_text = read_text(self.root / CT_SYSCTL)
         values = {}
         for line in sysctl_text.splitlines():
@@ -1109,7 +1180,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1579,6 +1650,77 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if ADBLOCK_FIELDS & changes.keys():
+                enabled = int(integer(nv.get("adblock_enable", "0") or "0", 0, 1))
+                path = (nv.get("adblock_path") or "").strip().rstrip("/")
+                if path and not re.fullmatch(r"/[A-Za-z0-9_./-]{1,120}", path):
+                    raise ValueError("广告过滤存储路径不合法")
+                if path and not path.startswith(("/mnt/", "/tmp/", "/etc/", "/overlay/")):
+                    raise Unsupported("广告过滤路径必须位于 /mnt、/tmp、/etc 或 /overlay 下")
+                limit = int(integer(nv.get("adblock_limit", "0") or "0", 0, 64 * 1024 * 1024))
+                entries = []
+                seen = set()
+                for row in filter(None, (nv.get("adblock_blacklist") or "").split(">")):
+                    parts = row.split("<")
+                    if len(parts) != 3:
+                        raise ValueError("广告过滤列表格式不正确")
+                    active, url, description = parts
+                    if active not in {"1", "0", ""}:
+                        active = "1"
+                    url = url.strip()
+                    if not url:
+                        continue
+                    if not re.fullmatch(r"https?://[^\s<>\"'`]{4,200}", url):
+                        raise ValueError("广告过滤列表必须是 http(s) URL：" + url)
+                    if url in seen:
+                        raise ValueError("广告过滤列表重复：" + url)
+                    seen.add(url)
+                    if len(description) > 40:
+                        raise ValueError("广告过滤列表描述过长")
+                    if active != "1":
+                        continue
+                    entries.append((url, description))
+                if len(entries) > 40:
+                    raise ValueError("广告过滤列表过多")
+                whitelist = []
+                for domain in re.split(r"[\s,]+", nv.get("adblock_whitelist", "")):
+                    domain = domain.strip()
+                    if not domain:
+                        continue
+                    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}", domain):
+                        raise ValueError("广告过滤白名单域名不合法：" + domain)
+                    whitelist.append(domain)
+                if len(whitelist) > 500:
+                    raise ValueError("广告过滤白名单过多")
+                custom = (nv.get("adblock_blacklist_custom") or "").strip()
+                if custom and not re.fullmatch(r"[/A-Za-z0-9_.-]{1,120}", custom):
+                    raise Unsupported("广告过滤自定义列表文件路径尚未移植，未保存")
+                if "adblock" not in self.config.get("freshtomato", {}):
+                    commands.append("set freshtomato.adblock=adblock")
+                    packages.add("freshtomato")
+                for index in range(48):
+                    delete("freshtomato", "adblock", "list" + str(index))
+                setopt("freshtomato", "adblock", "enabled", str(enabled))
+                setopt("freshtomato", "adblock", "path", path)
+                setopt("freshtomato", "adblock", "limit", str(limit))
+                setopt("freshtomato", "adblock", "logs", "1" if nv.get("adblock_logs", "0") == "1" else "0")
+                setopt("freshtomato", "adblock", "whitelist", " ".join(whitelist))
+                for index, (url, description) in enumerate(entries):
+                    row = "<".join(["1", url, description])
+                    setopt("freshtomato", "adblock", "list" + str(index), encode_value(row))
+                script = adblock_script(entries if enabled else [], whitelist if enabled else [],
+                                        path, limit if enabled else 0, False)
+                script_path = self.root / ADBLOCK_SCRIPT
+                script_path.parent.mkdir(parents=True, exist_ok=True)
+                if not script_path.exists() or script_path.read_bytes() != script.encode("utf-8"):
+                    atomic_write(script_path, script.encode("utf-8"), 0o755)
+                elif os.name != "nt":
+                    os.chmod(script_path, 0o755)
+                if os.name != "nt" and enabled and Path("/etc/freshtomato/adblock.sh").exists():
+                    try:
+                        run(["/etc/freshtomato/adblock.sh"], timeout=90)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
             if CT_FIELDS & changes.keys():
                 for field, label in (("nf_l7in", "Layer7 过滤"), ("nf_sip", "SIP 连接跟踪辅助"),
                                      ("nf_rtsp", "RTSP 辅助"), ("nf_pptp", "PPTP 辅助"),

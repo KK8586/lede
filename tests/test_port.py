@@ -478,6 +478,54 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_adblock_writes_lists_and_script(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"adblock_enable": "1",
+                          "adblock_blacklist": "1<https://example.com/list.txt<main list>1<https://example.org/b.txt<second>",
+                          "adblock_whitelist": "good.example.com",
+                          "adblock_path": "/mnt/adblock",
+                          "adblock_limit": "1048576", "adblock_logs": "0",
+                          "adblock_blacklist_custom": ""})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set freshtomato.adblock=adblock", script)
+            self.assertIn("set freshtomato.adblock.enabled='1'", script)
+            sh = (root / "etc/freshtomato/adblock.sh").read_text(encoding="utf-8")
+            self.assertIn("/mnt/adblock", sh)
+            self.assertIn("example.com/list.txt", sh)
+            self.assertIn(r"good\.example\.com", sh)
+            self.assertIn("1048576", sh)
+
+    def test_adblock_rejects_bad_urls_and_paths(self):
+        base = {"adblock_enable": "1", "adblock_whitelist": "", "adblock_path": "/mnt/adblock",
+                "adblock_limit": "0", "adblock_logs": "0", "adblock_blacklist_custom": ""}
+        for url in ("ftp://example.com/x", "javascript:alert(1)", "https://exa mple.com/x"):
+            payload = dict(base)
+            payload["adblock_blacklist"] = "1<%s<desc>" % url
+            with self.assertRaises(ValueError):
+                self.backend.save(payload)
+            self.assertFalse(self.uci.calls)
+        payload = dict(base)
+        payload["adblock_path"] = "/root/adblock"
+        with self.assertRaises(Unsupported):
+            self.backend.save(payload)
+        self.assertFalse(self.uci.calls)
+
+    def test_adblock_state_is_exported_back_to_the_page(self):
+        self.uci.config["freshtomato"] = {"adblock": {
+            ".type": "adblock", "enabled": "1", "path": "/mnt/adblock", "limit": "1048576",
+            "logs": "0", "whitelist": "good.example.com",
+            "list0": encode_value("1<https://example.com/list.txt<main>")}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["adblock_enable"], "1")
+        self.assertEqual(nv["adblock_blacklist"], "1<https://example.com/list.txt<main>>")
+        self.assertEqual(nv["adblock_whitelist"], "good.example.com")
+
     def test_conntrack_writes_sysctl_file(self):
         import tempfile as _tempfile
         with _tempfile.TemporaryDirectory() as temp:
