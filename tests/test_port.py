@@ -478,6 +478,55 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_conntrack_writes_sysctl_file(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"ct_max": "8192", "ct_hashsize": "2048",
+                          "ct_tcp_timeout": "0 7200 120 60 120 120 10 60 30 0",
+                          "ct_udp_timeout": "30 180", "ct_timeout": "600 30",
+                          "nf_l7in": "0", "nf_sip": "0", "nf_rtsp": "0", "nf_pptp": "0",
+                          "nf_h323": "0", "nf_ftp": "0", "ipsec_pass": "0", "nf_ttl": "",
+                          "fw_nat_tuning": "0"})
+            data = (root / "etc/sysctl.d/10-freshtomato-conntrack.conf").read_text(encoding="utf-8")
+            self.assertIn("nf_conntrack_tcp_timeout_established=7200", data)
+            self.assertIn("nf_conntrack_tcp_timeout_syn_sent=120", data)
+            self.assertIn("nf_conntrack_udp_timeout=30", data)
+            self.assertIn("nf_conntrack_udp_timeout_stream=180", data)
+            self.assertIn("nf_conntrack_generic_timeout=600", data)
+            self.assertIn("nf_conntrack_icmp_timeout=30", data)
+            self.assertIn("nf_conntrack_max=8192", data)
+            self.assertIn("nf_conntrack_buckets=2048", data)
+
+    def test_conntrack_rejects_unported_options(self):
+        for field in ("nf_l7in", "nf_sip", "nf_ftp", "fw_nat_tuning"):
+            payload = {"ct_max": "4096", "ct_hashsize": "1023",
+                       "ct_tcp_timeout": "0 7200 120 60 120 120 10 60 30 0",
+                       "ct_udp_timeout": "30 180", "ct_timeout": "600 30",
+                       "nf_l7in": "0", "nf_sip": "0", "nf_rtsp": "0", "nf_pptp": "0",
+                       "nf_h323": "0", "nf_ftp": "0", "ipsec_pass": "0", "nf_ttl": "",
+                       "fw_nat_tuning": "0"}
+            payload[field] = "1"
+            with self.assertRaises(Unsupported):
+                self.backend.save(payload)
+            self.assertFalse(self.uci.calls)
+
+    def test_conntrack_state_is_exported_back_to_the_page(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "etc/sysctl.d").mkdir(parents=True)
+            (root / "etc/sysctl.d/10-freshtomato-conntrack.conf").write_text(
+                "nf_conntrack_tcp_timeout_established=7200\nnf_conntrack_max=8192\n", encoding="utf-8")
+            backend = Backend(uci=RecordingUci(), root=root)
+            backend.interface_status = lambda name: {}
+            nv = backend.nvram()
+            self.assertTrue(nv["ct_tcp_timeout"].startswith("0 7200"))
+            self.assertEqual(nv["ct_max"], "8192")
+
     def test_bwlimit_writes_rules_and_script(self):
         import tempfile as _tempfile
         with _tempfile.TemporaryDirectory() as temp:

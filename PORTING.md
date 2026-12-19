@@ -42,6 +42,8 @@ IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `netw
 
 配置备份下载由 `server.py` 的 `/cfg/<名称>` 与 `/config-backup.tar.gz` 提供：`uci_backend.config_backup()` 把 `etc/config` 与 `etc/freshtomato` 打包成 gzip tar（成员权限 0600、属主 root），使用 `Content-Disposition: attachment` 返回。`restore_config()` 已实现成员白名单、路径穿越检查、大小与数量上限以及原子写入，但还没有接入上传路由，页面保持只读，避免上传任意文件；接入前需要 multipart 解析与上传体积限制。
 
+连接跟踪把页面上的 `ct_max`、`ct_hashsize`、10 个 TCP 状态超时、UDP 两个超时与通用/ICMP 超时写成 `/etc/sysctl.d/10-freshtomato-conntrack.conf`，并逐条 `sysctl -w` 立即生效；读取时把该文件反向解析回页面字段，未出现的键留空由页面填入默认值。连接跟踪辅助模块（SIP/FTP/PPTP/H.323/RTSP）、Layer7 过滤、IPSec 直通、TTL 调整与 NAT 调优在本目标没有等价实现，勾选时整次拒绝。哈希表大小在这里以 `nf_conntrack_buckets` 表述，修改后新值在下次模块加载时更明显，但写入本身不需要重启。
+
 高级防火墙只实现两个安全项：`block_wan` 关（允许 Ping）时生成 `firewall.ft_allow_ping`（`src wan`、`dest device`、`proto icmp`、`icmp_type echo-request`、`target ACCEPT`），开时删除该节；`ne_syncookies` 写入 `/etc/sysctl.d/10-freshtomato.conf` 并立即 `sysctl -w`，关闭时删除该文件。ICMP 限速、强制 IGMPv2、组播直通/快速离开、Udpxy、WAN DHCP 直通、黑洞路由、DSCP 修复、SNAT 快速路径与严格输入策略都整次拒绝——这些会改变防火墙默认策略，误配会让管理员失去访问。
 
 UPnP 活动端口列表由 `/upnp.cgi` 提供：读取 `/var/run/miniupnpd.leases`（或 `/tmp` 下的同名文件），按 `proto ext_port client int_port [timestamp] desc` 格式化后作为 `s:mupnp_data` 返回；`port.js` 中的 `upnp.start()` 每 5 秒轮询并用页面原生的 `refresh()` 重绘表格。租约文件不存在时返回空串，页面显示空表。

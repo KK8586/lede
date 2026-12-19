@@ -159,6 +159,14 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+CT_FIELDS = {"ct_max", "ct_hashsize", "ct_tcp_timeout", "ct_udp_timeout", "ct_timeout", "nf_l7in",
+             "nf_sip", "nf_rtsp", "nf_pptp", "nf_h323", "nf_ftp", "ipsec_pass", "nf_ttl", "fw_nat_tuning"}
+CT_SYSCTL = "etc/sysctl.d/10-freshtomato-conntrack.conf"
+# Tomato's ct_tcp_timeout slots, in the order the page writes them.
+CT_TCP_SLOTS = ("nf_conntrack_tcp_timeout_established", "nf_conntrack_tcp_timeout_syn_sent",
+                "nf_conntrack_tcp_timeout_syn_recv", "nf_conntrack_tcp_timeout_fin_wait",
+                "nf_conntrack_tcp_timeout_time_wait", "nf_conntrack_tcp_timeout_close",
+                "nf_conntrack_tcp_timeout_close_wait", "nf_conntrack_tcp_timeout_last_ack")
 BWL_FIELDS = {"bwl_enable", "bwl_rules", "bwl_lan_enable", "bwl_lan1_enable", "bwl_lan2_enable",
               "bwl_lan3_enable"}
 BWL_SCRIPT = "etc/freshtomato/bwlimit.sh"
@@ -932,6 +940,25 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        sysctl_text = read_text(self.root / CT_SYSCTL)
+        values = {}
+        for line in sysctl_text.splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip()
+        tcp = ["0"]
+        for key in CT_TCP_SLOTS:
+            tcp.append(values.get(key, ""))
+        tcp.append("0")
+        nv["ct_tcp_timeout"] = " ".join(tcp)
+        nv["ct_udp_timeout"] = " ".join([values.get("nf_conntrack_udp_timeout", ""),
+                                          values.get("nf_conntrack_udp_timeout_stream", "")])
+        nv["ct_timeout"] = " ".join([values.get("nf_conntrack_generic_timeout", ""),
+                                     values.get("nf_conntrack_icmp_timeout", "")])
+        nv["ct_max"] = values.get("nf_conntrack_max", "4096")
+        nv["ct_hashsize"] = values.get("nf_conntrack_buckets", "1023")
+        nv.update({"nf_l7in": "0", "nf_sip": "0", "nf_rtsp": "0", "nf_pptp": "0", "nf_h323": "0",
+                   "nf_ftp": "0", "ipsec_pass": "0", "nf_ttl": "", "fw_nat_tuning": "0"})
         bwl = self.config.get("freshtomato", {}).get("bwlimit", {})
         bwl_rows = []
         if bwl:
@@ -1082,7 +1109,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1552,6 +1579,48 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if CT_FIELDS & changes.keys():
+                for field, label in (("nf_l7in", "Layer7 过滤"), ("nf_sip", "SIP 连接跟踪辅助"),
+                                     ("nf_rtsp", "RTSP 辅助"), ("nf_pptp", "PPTP 辅助"),
+                                     ("nf_h323", "H.323 辅助"), ("nf_ftp", "FTP 辅助"),
+                                     ("fw_nat_tuning", "NAT 调优")):
+                    if nv.get(field, "0") not in {"", "0"}:
+                        raise Unsupported("连接跟踪选项尚未移植：" + label)
+                if (nv.get("ipsec_pass") or "0") not in {"", "0"}:
+                    raise Unsupported("IPSec 直通尚未移植，未保存")
+                if (nv.get("nf_ttl") or "").strip():
+                    raise Unsupported("TTL 调整尚未移植，未保存")
+                lines = []
+                tcp_slots = (nv.get("ct_tcp_timeout") or "").split()
+                if len(tcp_slots) != 10:
+                    raise ValueError("TCP 超时格式不正确")
+                for key, raw in zip(CT_TCP_SLOTS, tcp_slots[1:9]):
+                    if raw.strip():
+                        lines.append(key + "=" + integer(raw, 1, 86400))
+                udp_slots = (nv.get("ct_udp_timeout") or "").split()
+                if len(udp_slots) != 2:
+                    raise ValueError("UDP 超时格式不正确")
+                lines.append("nf_conntrack_udp_timeout=" + integer(udp_slots[0], 1, 86400))
+                lines.append("nf_conntrack_udp_timeout_stream=" + integer(udp_slots[1], 1, 86400))
+                other = (nv.get("ct_timeout") or "").split()
+                if len(other) != 2:
+                    raise ValueError("其他超时格式不正确")
+                lines.append("nf_conntrack_generic_timeout=" + integer(other[0], 1, 86400))
+                lines.append("nf_conntrack_icmp_timeout=" + integer(other[1], 1, 86400))
+                lines.append("nf_conntrack_max=" + integer(nv.get("ct_max", "4096"), 128, 300000))
+                lines.append("nf_conntrack_buckets=" + integer(nv.get("ct_hashsize", "1023"), 128, 1048576))
+                path = self.root / CT_SYSCTL
+                data = ("\n".join(lines) + "\n").encode("utf-8")
+                if not path.exists() or path.read_bytes() != data:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write(path, data, 0o644)
+                if os.name != "nt" and shutil.which("sysctl"):
+                    for line in lines:
+                        try:
+                            run(["sysctl", "-w", line], timeout=10)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                packages.add("system")
             if BWL_FIELDS & changes.keys():
                 enabled = int(integer(nv.get("bwl_enable", "0") or "0", 0, 1))
                 for field in ("bwl_lan1_enable", "bwl_lan2_enable", "bwl_lan3_enable"):

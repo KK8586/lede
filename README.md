@@ -33,6 +33,7 @@
 | IPv6 | 支持“DHCPv6 带前缀委派”和“静态 IPv6”：写入 `network.wan6`（`dhcpv6`/`static`、`reqprefix`、`ip6addr`/`ip6gw`、`dns`）与 LAN 的 RA/DHCPv6/NDP 开关；6to4、6in4、6rd、6rd-pd、手动配置、自定义 DUID/IA、仅请求 PD 等仍拒绝 |
 | 访问限制 | 每个 `rruleN` 拆成多条 `firewall` rule（`ft_rrule_K_N`，`src lan`、`dest wan`、`REJECT`），按 MAC/IP 目标与协议/端口生成，时间窗用 `start_time`/`stop_time`，跨午夜拆成两段；HTTP 关键字、ActiveX/Flash/Java、IPP2P/Layer7 与排除列表拒绝保存 |
 | 配置备份下载 | 登录后访问 `/cfg/<名称>` 或 `/config-backup.tar.gz` 下载 `/etc/config` 与 `/etc/freshtomato` 的 gzip 包；只读预览拒绝导出。备份包的恢复尚未接通（页面仍为只读） |
+| 连接跟踪 | `ct_max`、哈希表大小、TCP/UDP/通用/ICMP 超时写入 `/etc/sysctl.d/10-freshtomato-conntrack.conf` 并立即 `sysctl -w`；SIP/FTP/PPTP/H.323 辅助模块、Layer7、IPSec 直通、TTL 调整与 NAT 调优仍拒绝 |
 | 高级防火墙 | “阻止 WAN Ping”写为一条 `firewall` rule（`ft_allow_ping`，`icmp echo-request` → `ACCEPT`）；TCP SYN cookies 写入 `/etc/sysctl.d/10-freshtomato.conf` 并立即生效。ICMP 限速、组播、Udpxy、WAN DHCP 直通、黑洞路由、DSCP 修复、SNAT/严格输入策略仍拒绝 |
 | UPnP 活动端口 | `/upnp.cgi` 读取 `miniupnpd` 租约文件并按页面期望格式返回；页面每 5 秒轮询一次。没有 `miniupnpd` 时列表为空 |
 | 带宽限制 | 规则的启用/目标/下行速率与上限/上行速率与上限写入 `freshtomato.bwlimit`，并生成 `/etc/freshtomato/bwlimit.sh`（HTB + ifb + fwmark）；只支持 LAN0，IP 范围与每规则 TCP/UDP 连接数限制拒绝 |
