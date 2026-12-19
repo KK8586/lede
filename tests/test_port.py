@@ -478,6 +478,41 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_admin_access_writes_dropbear_and_ports(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"http_enable": "1", "https_enable": "1", "http_lanport": "80",
+                          "https_lanport": "8443", "sshd_eas": "1", "sshd_remote": "0",
+                          "sshd_pass": "1", "sshd_port": "2222", "sshd_forwarding": "0",
+                          "sshd_motd": "0"})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set freshtomato.main.http_port='80'", script)
+            self.assertIn("set freshtomato.main.port='8443'", script)
+            dropbear = (root / "etc/config/dropbear").read_text(encoding="utf-8")
+            self.assertIn("PasswordAuth 'on'", dropbear)
+            self.assertIn("Port '2222'", dropbear)
+            self.assertNotIn("Interface 'wan'", dropbear)
+
+    def test_admin_access_refuses_disabling_https(self):
+        with self.assertRaises(Unsupported):
+            self.backend.save({"http_enable": "1", "https_enable": "0", "http_lanport": "80",
+                               "https_lanport": "443", "sshd_eas": "1", "sshd_remote": "0",
+                               "sshd_pass": "1", "sshd_port": "22", "sshd_forwarding": "0",
+                               "sshd_motd": "0"})
+        self.assertFalse(self.uci.calls)
+
+    def test_admin_access_refuses_identical_ports(self):
+        with self.assertRaises(ValueError):
+            self.backend.save({"http_enable": "1", "https_enable": "1", "http_lanport": "443",
+                               "https_lanport": "443", "sshd_eas": "1", "sshd_remote": "0",
+                               "sshd_pass": "1", "sshd_port": "22", "sshd_forwarding": "0",
+                               "sshd_motd": "0"})
+        self.assertFalse(self.uci.calls)
+
     def test_adblock_writes_lists_and_script(self):
         import tempfile as _tempfile
         with _tempfile.TemporaryDirectory() as temp:

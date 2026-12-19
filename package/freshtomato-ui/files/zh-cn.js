@@ -2455,6 +2455,7 @@
  "🧹 Clear all": "🧹 全部清除",
  "🧾 History": "🧾 历史记录",
  "[OpenWrt] Wireguard": "[OpenWrt] WireGuard",
+ "[OpenWrt] Admin: Access": "[OpenWrt] 管理：访问控制",
  "Light/Dark mode": "浅色/深色模式",
  "Cancel": "取消",
  "Save": "保存",

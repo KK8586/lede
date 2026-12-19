@@ -33,6 +33,7 @@
 | IPv6 | 支持“DHCPv6 带前缀委派”和“静态 IPv6”：写入 `network.wan6`（`dhcpv6`/`static`、`reqprefix`、`ip6addr`/`ip6gw`、`dns`）与 LAN 的 RA/DHCPv6/NDP 开关；6to4、6in4、6rd、6rd-pd、手动配置、自定义 DUID/IA、仅请求 PD 等仍拒绝 |
 | 访问限制 | 每个 `rruleN` 拆成多条 `firewall` rule（`ft_rrule_K_N`，`src lan`、`dest wan`、`REJECT`），按 MAC/IP 目标与协议/端口生成，时间窗用 `start_time`/`stop_time`，跨午夜拆成两段；HTTP 关键字、ActiveX/Flash/Java、IPP2P/Layer7 与排除列表拒绝保存 |
 | 配置备份下载 | 登录后访问 `/cfg/<名称>` 或 `/config-backup.tar.gz` 下载 `/etc/config` 与 `/etc/freshtomato` 的 gzip 包；只读预览拒绝导出。备份包的恢复尚未接通（页面仍为只读） |
+| 管理访问 | `https_enable` 必须保持开启（禁止关闭 HTTPS 管理入口），`http_enable` 可开关；HTTP/HTTPS 端口写入 `/etc/config/freshtomato` 的 `ui` 节且不能相同。SSH 开关、端口、密码认证与远程（Interface wan）写入 `/etc/config/dropbear` 并重启 dropbear。SSH 端口转发、MOTD、telnet、IPv6 监听、JFFS 卸载、Web 脚本、远程升级仍拒绝 |
 | 广告过滤 | 黑名单列表写入 `/etc/config/freshtomato` 的 `adblock` 节，并生成 `/etc/freshtomato/adblock.sh`：下载列表、转换为 `address=/域名/0.0.0.0` 写入 `/etc/freshtomato/adblock.conf`，再重载 dnsmasq；白名单以删除规则的方式生效，大小上限超限只记日志。需要 `dnsmasq` 的 `confdir` 指向该目录 |
 | 连接跟踪 | `ct_max`、哈希表大小、TCP/UDP/通用/ICMP 超时写入 `/etc/sysctl.d/10-freshtomato-conntrack.conf` 并立即 `sysctl -w`；SIP/FTP/PPTP/H.323 辅助模块、Layer7、IPSec 直通、TTL 调整与 NAT 调优仍拒绝 |
 | 高级防火墙 | “阻止 WAN Ping”写为一条 `firewall` rule（`ft_allow_ping`，`icmp echo-request` → `ACCEPT`）；TCP SYN cookies 写入 `/etc/sysctl.d/10-freshtomato.conf` 并立即生效。ICMP 限速、组播、Udpxy、WAN DHCP 直通、黑洞路由、DSCP 修复、SNAT/严格输入策略仍拒绝 |

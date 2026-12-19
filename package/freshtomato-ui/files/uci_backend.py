@@ -159,6 +159,8 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+ACCESS_FIELDS = {"http_enable", "https_enable", "http_lanport", "https_lanport", "sshd_eas",
+                 "sshd_remote", "sshd_pass", "sshd_port", "sshd_forwarding", "sshd_motd"}
 ADBLOCK_FIELDS = {"adblock_enable", "adblock_blacklist", "adblock_whitelist", "adblock_path",
                   "adblock_limit", "adblock_logs", "adblock_blacklist_custom"}
 ADBLOCK_SECTION = "adblock"
@@ -993,6 +995,21 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        ui = self.config.get("freshtomato", {}).get("main", {})
+        dropbear_text = read_text(self.root / "etc/config/dropbear")
+        ssh_enabled = bool(re.search(r"^\s*option\s+enable\s+'?1'?", dropbear_text, re.M)) or \
+                      (bool(dropbear_text) and not re.search(r"^\s*option\s+enable\s+'?0'?", dropbear_text, re.M))
+        port_match = re.search(r"^\s*option\s+Port\s+'?(\d+)'?", dropbear_text, re.M)
+        nv.update({"http_enable": "1" if scalar(ui.get("http_port", "")) else "0",
+                   "https_enable": "1",
+                   "http_lanport": scalar(ui.get("http_port", "80")) or "80",
+                   "https_lanport": scalar(ui.get("port", "443")) or "443",
+                   "sshd_eas": "1" if ssh_enabled else "0",
+                   "sshd_remote": "1" if re.search(r"^\s*option\s+Interface\s+'?wan'?", dropbear_text, re.M) else "0",
+                   "sshd_pass": "1" if re.search(r"PasswordAuth\s+'?on'?", dropbear_text) else "0",
+                   "sshd_port": port_match.group(1) if port_match else "22",
+                   "sshd_forwarding": "1" if re.search(r"\+\s*\S*tcp", dropbear_text) else "0",
+                   "sshd_motd": "1" if re.search(r"motd", dropbear_text, re.I) else "0"})
         adblock = self.config.get("freshtomato", {}).get("adblock", {})
         if adblock:
             rows = []
@@ -1180,7 +1197,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1650,6 +1667,48 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if ACCESS_FIELDS & changes.keys():
+                if nv.get("https_enable", "1") != "1":
+                    raise Unsupported("本界面必须保留 HTTPS 管理入口，不能关闭；请改端口或从 SSH 调整")
+                if nv.get("http_enable") not in {"0", "1"}:
+                    raise ValueError("HTTP 开关值不正确")
+                for field, label in (("sshd_forwarding", "SSH 端口转发"), ("sshd_motd", "SSH MOTD")):
+                    if nv.get(field, "0") == "1" and nv.get(field) != scalar(self.config.get("freshtomato", {}).get("ui", {}).get(field, "0")):
+                        raise Unsupported("SSH 选项尚未移植：" + label)
+                https_port = int(integer(nv.get("https_lanport", "443"), 1, 65535))
+                http_port = int(integer(nv.get("http_lanport", "80"), 1, 65535))
+                if https_port == http_port:
+                    raise ValueError("HTTP 与 HTTPS 端口不能相同")
+                if http_port == https_port:
+                    raise ValueError("HTTP 与 HTTPS 端口不能相同")
+                ui_section = "main"
+                if nv.get("http_enable") == "0":
+                    setopt("freshtomato", ui_section, "http_port", "")
+                else:
+                    setopt("freshtomato", ui_section, "http_port", str(http_port))
+                setopt("freshtomato", ui_section, "port", str(https_port))
+                packages.add("freshtomato")
+                ssh_on = nv.get("sshd_eas", "1") == "1"
+                ssh_port = int(integer(nv.get("sshd_port", "22"), 1, 65535))
+                dropbear = self.root / "etc/config/dropbear"
+                dropbear.parent.mkdir(parents=True, exist_ok=True)
+                lines = ["config dropbear"]
+                if not ssh_on:
+                    lines.append("\toption enable '0'")
+                else:
+                    lines.append("\toption PasswordAuth '" + ("on" if nv.get("sshd_pass", "1") == "1" else "off") + "'")
+                    lines.append("\toption RootPasswordAuth 'on'")
+                    lines.append("\toption Port '" + str(ssh_port) + "'")
+                    if nv.get("sshd_remote", "0") == "1":
+                        lines.append("\toption Interface 'wan'")
+                data = ("\n".join(lines) + "\n").encode("utf-8")
+                if not dropbear.exists() or dropbear.read_bytes() != data:
+                    atomic_write(dropbear, data, 0o600)
+                if os.name != "nt" and Path("/etc/init.d/dropbear").exists():
+                    try:
+                        run(["/etc/init.d/dropbear", "restart" if ssh_on else "stop"], timeout=30)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
             if ADBLOCK_FIELDS & changes.keys():
                 enabled = int(integer(nv.get("adblock_enable", "0") or "0", 0, 1))
                 path = (nv.get("adblock_path") or "").strip().rstrip("/")
