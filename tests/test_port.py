@@ -478,6 +478,50 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_media_server_writes_minidlna(self):
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"ms_enable": "1", "ms_ifname": "br0", "ms_dirs": "/mnt/media<A>/mnt/video<V",
+                          "ms_dbdir": "/mnt/.minidlna", "ms_tivo": "0", "ms_stdlna": "0",
+                          "ms_sas": "0", "ms_autoscan": "1", "ms_custom": "", "ms_port": "8200"})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set minidlna.config=minidlna", script)
+            self.assertIn("set minidlna.config.enabled='1'", script)
+            self.assertIn("add_list minidlna.config.media_dir='A,/mnt/media'", script)
+            self.assertIn("add_list minidlna.config.media_dir='V,/mnt/video'", script)
+            self.assertIn("add_list minidlna.config.interface='br0'", script)
+            self.assertIn("set minidlna.config.db_dir='/mnt/.minidlna'", script)
+
+    def test_media_server_rejects_unported_options(self):
+        base = {"ms_enable": "1", "ms_ifname": "br0", "ms_dirs": "/mnt/media<A>",
+                "ms_dbdir": "", "ms_tivo": "0", "ms_stdlna": "0", "ms_sas": "0",
+                "ms_autoscan": "0", "ms_custom": "", "ms_port": "8200"}
+        for field in ("ms_tivo", "ms_stdlna"):
+            payload = dict(base)
+            payload[field] = "1"
+            with self.assertRaises(Unsupported):
+                self.backend.save(payload)
+            self.assertFalse(self.uci.calls)
+        payload = dict(base)
+        payload["ms_custom"] = "strict = yes"
+        with self.assertRaises(Unsupported):
+            self.backend.save(payload)
+        self.assertFalse(self.uci.calls)
+
+    def test_media_server_state_is_exported_back_to_the_page(self):
+        self.uci.config["minidlna"] = {"config": {".type": "minidlna", "enabled": "1",
+                                                  "media_dir": ["A,/mnt/media"], "interface": ["br0"],
+                                                  "db_dir": "/mnt/.minidlna", "port": "8200"}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["ms_enable"], "1")
+        self.assertEqual(nv["ms_dirs"], "/mnt/media<A")
+        self.assertEqual(nv["ms_ifname"], "br0")
+
     def test_admin_access_writes_dropbear_and_ports(self):
         import tempfile as _tempfile
         with _tempfile.TemporaryDirectory() as temp:

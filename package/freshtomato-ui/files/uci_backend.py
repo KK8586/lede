@@ -159,6 +159,10 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+MEDIA_FIELDS = {"ms_enable", "ms_ifname", "ms_dirs", "ms_dbdir", "ms_tivo", "ms_stdlna", "ms_sas",
+               "ms_autoscan", "ms_custom", "ms_port"}
+MEDIA_SECTION = "ft_minidlna"
+MEDIA_TYPES = {"": "", "A": "A", "V": "V", "P": "P", "PV": "PV"}
 ACCESS_FIELDS = {"http_enable", "https_enable", "http_lanport", "https_lanport", "sshd_eas",
                  "sshd_remote", "sshd_pass", "sshd_port", "sshd_forwarding", "sshd_motd"}
 ADBLOCK_FIELDS = {"adblock_enable", "adblock_blacklist", "adblock_whitelist", "adblock_path",
@@ -995,6 +999,36 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        media = {}
+        if self.config.get("minidlna"):
+            media_name = self.first("minidlna", "minidlna")
+            if not media_name and "config" in self.config["minidlna"]:
+                media_name = "config"
+            if media_name:
+                media = self.config["minidlna"][media_name]
+        if media:
+            dirs = []
+            for entry in media.get("media_dir", []):
+                entry = scalar(entry)
+                if not entry:
+                    continue
+                parts = entry.split(",", 1)
+                if len(parts) == 2:
+                    dirs.append(parts[1] + "<" + parts[0])
+                else:
+                    dirs.append(entry + "<")
+            nv.update({"ms_enable": "0" if scalar(media.get("enabled", "0")) == "0" else "1",
+                       "ms_ifname": ",".join(media.get("interface", [])) if isinstance(media.get("interface", []), list)
+                       else scalar(media.get("interface", "")),
+                       "ms_dirs": ">".join(dirs),
+                       "ms_dbdir": scalar(media.get("db_dir", "")),
+                       "ms_tivo": "0", "ms_stdlna": "0", "ms_sas": "0",
+                       "ms_autoscan": "1" if scalar(media.get("inotify", "1")) != "0" else "0",
+                       "ms_custom": "", "ms_port": scalar(media.get("port", "8200")) or "8200"})
+        else:
+            nv.update({"ms_enable": "0", "ms_ifname": "", "ms_dirs": "", "ms_dbdir": "",
+                       "ms_tivo": "0", "ms_stdlna": "0", "ms_sas": "0", "ms_autoscan": "0",
+                       "ms_custom": "", "ms_port": "8200"})
         ui = self.config.get("freshtomato", {}).get("main", {})
         dropbear_text = read_text(self.root / "etc/config/dropbear")
         ssh_enabled = bool(re.search(r"^\s*option\s+enable\s+'?1'?", dropbear_text, re.M)) or \
@@ -1197,7 +1231,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS | MEDIA_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1667,6 +1701,57 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if MEDIA_FIELDS & changes.keys():
+                enabled = int(integer(nv.get("ms_enable", "0") or "0", 0, 1))
+                for field, label in (("ms_tivo", "TiVo 支持"), ("ms_stdlna", "严格 DLNA")):
+                    if nv.get(field, "0") == "1":
+                        raise Unsupported("媒体服务器选项尚未移植：" + label)
+                if (nv.get("ms_custom") or "").strip():
+                    raise Unsupported("媒体服务器自定义配置尚未移植，未保存")
+                port = int(integer(nv.get("ms_port", "8200") or "8200", 1, 65535))
+                interfaces = [value for value in (nv.get("ms_ifname") or "").split(",") if value]
+                for value in interfaces:
+                    if not re.fullmatch(r"br[0-3]|lan[0-3]?", value):
+                        raise ValueError("媒体服务器绑定接口不正确")
+                directories = []
+                for row in filter(None, (nv.get("ms_dirs") or "").split(">")):
+                    parts = row.split("<")
+                    if len(parts) != 2:
+                        raise ValueError("媒体目录格式不正确")
+                    path, kind = parts
+                    path = path.strip()
+                    if not re.fullmatch(r"/[^\x00-\x1f]{0,255}", path):
+                        raise ValueError("媒体目录必须是绝对路径")
+                    if kind not in MEDIA_TYPES:
+                        raise ValueError("媒体类型不正确：" + kind)
+                    directories.append((path, kind))
+                if len(directories) > 50:
+                    raise ValueError("媒体目录过多")
+                dbdir = (nv.get("ms_dbdir") or "").strip()
+                if dbdir and not re.fullmatch(r"/[A-Za-z0-9_./-]{1,120}", dbdir):
+                    raise ValueError("数据库目录不合法")
+                if "minidlna" not in self.config:
+                    commands.append("set minidlna.config=minidlna")
+                    packages.add("minidlna")
+                section = self.first("minidlna", "minidlna") or "config"
+                setopt("minidlna", section, "enabled", str(enabled))
+                setopt("minidlna", section, "port", str(port))
+                setopt("minidlna", section, "friendly_name", nv.get("router_name", "") or "OpenWrt")
+                setopt("minidlna", section, "inotify", "1" if nv.get("ms_autoscan", "0") == "1" else "0")
+                setopt("minidlna", section, "root_container", ".")
+                if dbdir:
+                    setopt("minidlna", section, "db_dir", dbdir)
+                else:
+                    delete("minidlna", section, "db_dir")
+                delete("minidlna", section, "interface")
+                for value in interfaces:
+                    commands.append("add_list minidlna." + section + ".interface=" + q(value))
+                    packages.add("minidlna")
+                delete("minidlna", section, "media_dir")
+                for path, kind in directories:
+                    value = (kind + "," + path) if kind else path
+                    commands.append("add_list minidlna." + section + ".media_dir=" + q(value))
+                    packages.add("minidlna")
             if ACCESS_FIELDS & changes.keys():
                 if nv.get("https_enable", "1") != "1":
                     raise Unsupported("本界面必须保留 HTTPS 管理入口，不能关闭；请改端口或从 SSH 调整")

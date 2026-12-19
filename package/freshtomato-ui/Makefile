@@ -18,6 +18,7 @@ define Package/freshtomato-ui
 	+PACKAGE_ddns-scripts:ddns-scripts +PACKAGE_ddns-scripts-services:ddns-scripts-services \
 	+PACKAGE_miniupnpd-iptables:miniupnpd-iptables \
 	+PACKAGE_samba4-server:samba4-server \
+	+PACKAGE_minidlna:minidlna \
 	+PACKAGE_sqm-scripts:sqm-scripts
 endef
 
