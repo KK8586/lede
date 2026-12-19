@@ -12,7 +12,13 @@ define Package/freshtomato-ui
   SECTION:=admin
   CATEGORY:=Administration
   TITLE:=FreshTomato GUI compatibility port for OpenWrt
-  DEPENDS:=+python3 +python3-ctypes +openssl-util +ca-bundle +uci +ubus
+  # Conditional dependencies: the UI degrades gracefully when a service package
+  # is not selected, so a missing feed entry must not break the build.
+  DEPENDS:=+python3 +python3-ctypes +openssl-util +ca-bundle +uci +ubus \
+	+PACKAGE_ddns-scripts:ddns-scripts +PACKAGE_ddns-scripts-services:ddns-scripts-services \
+	+PACKAGE_miniupnpd-iptables:miniupnpd-iptables \
+	+PACKAGE_samba4-server:samba4-server \
+	+PACKAGE_sqm-scripts:sqm-scripts
 endef
 
 define Package/freshtomato-ui/conffiles
