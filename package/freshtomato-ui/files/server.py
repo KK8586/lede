@@ -112,6 +112,53 @@ class Sessions:
             return True
 
 
+def iptmon_data(path="/proc/net/nf_conntrack"):
+    """Aggregate conntrack byte counters per LAN address for the realtime page."""
+    totals = {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        fields = line.split()
+        if not any(field.startswith("src=") for field in fields):
+            continue
+        if not any(field.startswith("bytes=") for field in fields):
+            continue
+        src = dst = None
+        rx = tx = 0
+        for field in fields:
+            if field.startswith("src="):
+                src = field[4:]
+            elif field.startswith("dst="):
+                dst = field[4:]
+            elif field.startswith("bytes="):
+                try:
+                    rx = int(field[6:])
+                except ValueError:
+                    rx = 0
+        if not src or not dst:
+            continue
+        # Treat the LAN side as the local address and count its traffic in both directions.
+        if src.startswith("192.168.") or src.startswith("10.") or src.startswith("172."):
+            local, remote, outbound = src, dst, False
+        elif dst.startswith("192.168.") or dst.startswith("10.") or dst.startswith("172."):
+            local, remote, outbound = dst, src, True
+        else:
+            continue
+        entry = totals.setdefault(local, [0, 0])
+        if outbound:
+            # The LAN host is the source, so this is upload traffic.
+            entry[1] += rx
+        else:
+            # The LAN host is the destination, so this is download traffic.
+            entry[0] += rx
+    parts = []
+    for address, (received, sent) in sorted(totals.items()):
+        parts.append("'" + address + "':{rx:" + str(received) + ",tx:" + str(sent) + "}")
+    return "iptmon={" + ",".join(parts) + "}\n"
+
+
 def document(title, content):
     return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + html.escape(title) + '</title><style>body{font:15px system-ui;background:#f0f1f3;color:#252525;margin:5vh auto;max-width:960px;padding:20px}main{background:white;padding:30px;border-top:5px solid #b8272f}h1{font-size:25px}input,button{font:inherit;padding:9px;margin:8px 0;max-width:90%}label{display:block}button{background:#a9252b;color:#fff;border:0;cursor:pointer}a{color:#a9252b}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}.notice{background:#fff2c6;padding:12px}code{overflow-wrap:anywhere}</style><main><a href="/">FreshTomato / LEDE</a><h1>' + html.escape(title) + '</h1>' + content + '</main></html>'
 
@@ -383,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
             if name == "showlog":
                 output = "只读预览没有系统日志" if self.app.demo else run(["logread"], timeout=10)
                 return self.respond(datetime.datetime.now().strftime('%b %d %H:%M:%S %Y') + '\n' + output[-200000:], content_type="text/plain; charset=utf-8")
+            if name == "iptmon":
+                return self.respond(iptmon_data(), content_type="application/javascript; charset=utf-8")
             if name not in {"devlist", "netdev", "arplist", "activeroutes"}:
                 raise Unsupported("此数据接口尚未移植：" + name)
             with self.app.backend.lock:

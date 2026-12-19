@@ -1025,6 +1025,33 @@ class HttpTests(unittest.TestCase):
                 self.opener.open(self.base + "/" + endpoint, urllib.parse.urlencode(fields).encode())
             self.assertEqual(error.exception.code, 422)
 
+    def test_iptmon_aggregates_conntrack_counters(self):
+        import tempfile as _tempfile
+        from server import iptmon_data
+        with _tempfile.NamedTemporaryFile("w", suffix=".ct", delete=False, encoding="utf-8") as handle:
+            handle.write(
+                "ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.5 dst=1.1.1.1 sport=5000 dport=443 bytes=1000\n"
+                "ipv4 2 udp 17 30 src=192.168.1.5 dst=8.8.8.8 sport=6000 dport=53 bytes=200\n"
+                "ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.9 dst=192.168.1.7 sport=443 dport=5001 bytes=300\n")
+            path = handle.name
+        try:
+            body = iptmon_data(path)
+        finally:
+            Path(path).unlink()
+        self.assertTrue(body.startswith("iptmon={"))
+        self.assertIn("'192.168.1.5':{rx:1200,tx:0}", body)
+        self.assertIn("'192.168.1.7':{rx:0,tx:300}", body)
+
+    def test_iptmon_endpoint_is_served(self):
+        csrf = self.login()
+        data = urllib.parse.urlencode({"_http_id": csrf, "exec": "iptmon"}).encode()
+        request = urllib.request.Request(self.base + "/update.cgi", data=data,
+                                         headers={"Content-Type": "text/plain;charset=UTF-8"})
+        with self.opener.open(request) as response:
+            body = response.read().decode()
+            self.assertIn("iptmon=", body)
+            self.assertIn("application/javascript", response.headers["Content-Type"])
+
     def test_upnp_lease_endpoint_is_served(self):
         self.login()
         with self.opener.open(self.base + "/upnp.cgi") as response:

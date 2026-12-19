@@ -42,6 +42,8 @@ IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `netw
 
 配置备份下载由 `server.py` 的 `/cfg/<名称>` 与 `/config-backup.tar.gz` 提供：`uci_backend.config_backup()` 把 `etc/config` 与 `etc/freshtomato` 打包成 gzip tar（成员权限 0600、属主 root），使用 `Content-Disposition: attachment` 返回。`restore_config()` 已实现成员白名单、路径穿越检查、大小与数量上限以及原子写入，但还没有接入上传路由，页面保持只读，避免上传任意文件；接入前需要 multipart 解析与上传体积限制。
 
+IP 流量实时页面通过 `update.cgi?exec=iptmon` 取得数据：读取 `/proc/net/nf_conntrack`，把每个连接 `bytes=` 计数按 LAN 侧地址聚合（LAN 作为源计入 `tx`，作为目的计入 `rx`），输出为 `iptmon={'地址':{rx:…,tx:…}}`，格式与原版 `decodeData` 的 `o:` 约定一致。由于 conntrack 只保留存活连接，这里的数值是“当前连接累计字节”，页面自身的差分逻辑会把它转成速率；连接关闭后计数消失，所以不是历史统计。`cstats` 历史文件、按连接明细页仍未实现，相关页面保持只读。
+
 管理访问页面只实现不会锁死管理员的部分：`https_enable=0` 直接拒绝；`http_enable` 决定 `ui.http_port` 是否留空；HTTP 与 HTTPS 端口写入 `ui` 节并要求互不相同；SSH 的开关、端口、密码认证与 `Interface wan` 写入覆盖式生成的 `/etc/config/dropbear`（只保留一个 dropbear 节），随后重启或停止 dropbear。SSH 端口转发、MOTD、telnet、IPv6 监听、JFFS 卸载、Web 脚本与远程升级没有等价实现，勾选时整次拒绝。写 dropbear 意味着这会替换掉手工的 dropbear 配置，属于有意为之的简化，文档中已注明。
 
 广告过滤把列表（`启用<URL<描述`，行间 `>`）存入 `/etc/config/freshtomato` 的 `adblock` 节，并渲染 `/etc/freshtomato/adblock.sh`：逐个下载到 `$BASE/listN.txt`，用 `sed` 去掉注释与多余字段后转成 `address=/域名/0.0.0.0` 写进 `/tmp/freshtomato-adblock.conf`，复制到 `/etc/freshtomato/adblock.conf` 并重载 dnsmasq；白名单域名从输出里删除。存储路径限定在 `/mnt`、`/tmp`、`/etc`、`/overlay` 之下，列表数上限 40，URL 必须是 http(s)。原版页面的状态区依赖 Tomato 的 `/usr/sbin/adblock`，这里不提供，状态区域会保持空白；百分比与按清单内存统计没有等价实现。
