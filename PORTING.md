@@ -42,6 +42,8 @@ IPv6 只实现“DHCPv6 带前缀委派”和“静态 IPv6”。前者写 `netw
 
 配置备份下载由 `server.py` 的 `/cfg/<名称>` 与 `/config-backup.tar.gz` 提供：`uci_backend.config_backup()` 把 `etc/config` 与 `etc/freshtomato` 打包成 gzip tar（成员权限 0600、属主 root），使用 `Content-Disposition: attachment` 返回。`restore_config()` 已实现成员白名单、路径穿越检查、大小与数量上限以及原子写入，但还没有接入上传路由，页面保持只读，避免上传任意文件；接入前需要 multipart 解析与上传体积限制。
 
+NFS 服务器把导出行（`目录<客户端<访问<同步<子树检查<其他选项`）写成 `/etc/config/nfsd` 的 `ft_nfs_N` 共享节：`path`、`clients` 列表、`options` 列表（`rw`/`ro`、`sync`/`async`、`subtree_check`/`no_subtree_check`，以及 root_squash、insecure、crossmnt 等受限集合）。客户端必须是 IPv4 地址、子网或 `*`；目录必须是绝对路径且不重复。存在非本界面创建的共享时整次拒绝；NFSv2 兼容开关没有等价实现，勾选时拒绝。
+
 QoS 只实现 HTB 模式：10 个优先级类的出/入百分比（`rate-ceil` 逗号分隔）换算为 kbit 写入 `/etc/freshtomato/qos.sh`，脚本在 WAN 出口建 HTB 根类、用 `ifb-qos` 镜像入口流量，并在 `FTQOS` 链里按地址/协议/端口/DSCP 打 fwmark，再由 `tc filter ... fw` 分到对应的类；叶子队列可选 sfq/pfifo/codel/fq_codel。`qos_default` 决定未分类流量的默认类（mark = 类索引 + 1）。校验要求：类名恰好 10 个且不含空格、百分比 0..100、`ceil >= rate`、单向速率合计不超过 100%。CAKE 模式、每连接统计、TCP Vegas、IPP2P、Layer7、ATM/PTM 封装与链路开销调整没有等价实现，出现时整次拒绝；按转移字节分类（bcount）会被接受但忽略，因为实现只按地址/协议/端口/DSCP 匹配。与带宽限制脚本同时启用会争用同一接口的根队列，文档建议二者择一。
 
 媒体服务器把目录表（`目录<媒体类型`，行间 `>`）写入 `/etc/config/minidlna`：每个条目转为 `media_dir` 的 `类型,路径` 形式（空类型表示全部媒体），并设置 `enabled`、`port`、`interface`、`db_dir`、`inotify`（对应“自动扫描”）。TiVo、严格 DLNA 与自定义配置没有等价选项，勾选或填写时整次拒绝；目录必须是绝对路径。

@@ -159,6 +159,8 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+NFS_FIELDS = {"nfs_enable", "nfs_enable_v2", "nfs_exports"}
+NFS_SECTION = "ft_nfs_"
 QOS_PAGE_FIELDS = {"qos_enable", "qos_mode", "qos_ack", "qos_syn", "qos_fin", "qos_rst", "qos_icmp",
                   "qos_udp", "qos_classify", "qos_stats", "qos_default", "qos_pfifo", "qos_reset",
                   "qos_classnames", "qos_orates", "qos_irates", "qos_orules", "qos_cake_prio_mode",
@@ -1080,6 +1082,28 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        nfs = self.config.get("nfsd", {})
+        nfs_shares = []
+        if nfs:
+            global_name = "global"
+            global_section = nfs.get(global_name)
+            enabled = global_section and scalar(global_section.get("enabled", "0")) != "0"
+            for name, data in sorted(nfs.items()):
+                if data.get(".type") != "share":
+                    continue
+                options = data.get("options", [])
+                if not isinstance(options, list):
+                    options = [scalar(options)]
+                access = "ro" if any("ro" == item or item.startswith("ro,") for item in options) else "rw"
+                sync = "async" if any("async" in item for item in options) else "sync"
+                subtree = "no_subtree_check" if any("no_subtree_check" in item for item in options) else "subtree_check"
+                nfs_shares.append("<".join([scalar(data.get("path", "")), scalar(data.get("clients", "")),
+                                            access, sync, subtree, ""]))
+            nv.update({"nfs_enable": "1" if enabled else "0",
+                       "nfs_enable_v2": "0",
+                       "nfs_exports": ">".join(nfs_shares)})
+        else:
+            nv.update({"nfs_enable": "0", "nfs_enable_v2": "0", "nfs_exports": ""})
         qos = self.config.get("freshtomato", {}).get("qos", {})
         if qos:
             nv.update({"qos_enable": scalar(qos.get("enabled", "0")) or "0",
@@ -1338,7 +1362,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS | MEDIA_FIELDS | QOS_PAGE_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS | MEDIA_FIELDS | QOS_PAGE_FIELDS | NFS_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1808,6 +1832,71 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if NFS_FIELDS & changes.keys():
+                if (nv.get("nfs_enable_v2", "0") or "0") not in {"", "0"}:
+                    raise Unsupported("NFSv2 兼容支持尚未移植，未保存")
+                enabled = int(integer(nv.get("nfs_enable", "0") or "0", 0, 1))
+                shares = []
+                seen = set()
+                for row in filter(None, (nv.get("nfs_exports") or "").split(">")):
+                    parts = row.split("<")
+                    if len(parts) != 6:
+                        raise ValueError("NFS 导出行格式不正确")
+                    path, clients, access, sync, subtree, extra = parts
+                    path = path.strip()
+                    if not re.fullmatch(r"/[A-Za-z0-9_./ -]{1,120}", path):
+                        raise ValueError("NFS 目录必须是绝对路径")
+                    if path in seen:
+                        raise ValueError("NFS 目录重复：" + path)
+                    seen.add(path)
+                    client_list = []
+                    for item in clients.replace(",", " ").split():
+                        if item in {"*", "everyone"}:
+                            client_list.append("*")
+                            continue
+                        try:
+                            client_list.append(str(ipaddress.IPv4Network(item, strict=False)))
+                        except ValueError:
+                            raise ValueError("NFS 客户端必须是 IPv4 或子网：" + item)
+                    if not client_list:
+                        raise ValueError("NFS 导出行必须填写客户端")
+                    if access not in {"rw", "ro"}:
+                        raise ValueError("NFS 访问方式不正确")
+                    if sync not in {"sync", "async"}:
+                        raise ValueError("NFS 同步方式不正确")
+                    if subtree not in {"subtree_check", "no_subtree_check"}:
+                        raise ValueError("NFS 子树检查选项不正确")
+                    options = [access, sync, subtree]
+                    for item in extra.replace(",", " ").split():
+                        if item in {"root_squash", "no_root_squash", "all_squash", "no_all_squash",
+                                    "insecure", "secure", "no_wdelay", "wdelay", "nohide", "hide",
+                                    "crossmnt", "no_crossmnt"}:
+                            options.append(item)
+                        elif item:
+                            raise ValueError("NFS 附加选项不支持：" + item)
+                    shares.append((path, client_list, options))
+                if len(shares) > 32:
+                    raise ValueError("NFS 导出条目过多")
+                existing = [(name, data) for name, data in self.sections("nfsd", "share")]
+                if any(not name.startswith(NFS_SECTION) for name, _ in existing):
+                    raise Unsupported("存在非本界面创建的 NFS 导出，请先通过 SSH 迁移，避免覆盖额外选项")
+                if "nfsd" not in self.config:
+                    commands.append("set nfsd.global=nfsd")
+                    packages.add("nfsd")
+                setopt("nfsd", "global", "enabled", str(enabled))
+                for name, _ in existing:
+                    delete("nfsd", name)
+                for index, (path, clients, options) in enumerate(shares):
+                    section = NFS_SECTION + str(index)
+                    commands.append("set nfsd." + section + "=share")
+                    packages.add("nfsd")
+                    setopt("nfsd", section, "path", path)
+                    for client in clients:
+                        commands.append("add_list nfsd." + section + ".clients=" + q(client))
+                        packages.add("nfsd")
+                    for option in options:
+                        commands.append("add_list nfsd." + section + ".options=" + q(option))
+                        packages.add("nfsd")
             if QOS_PAGE_FIELDS & changes.keys():
                 from qos_rules import qos_state, render_qos
                 wan_device = self.get("network", "wan", "device", "") or (

@@ -19,6 +19,7 @@ define Package/freshtomato-ui
 	+PACKAGE_miniupnpd-iptables:miniupnpd-iptables \
 	+PACKAGE_samba4-server:samba4-server \
 	+PACKAGE_minidlna:minidlna \
+	+PACKAGE_nfs-kernel-server:nfs-kernel-server \
 endef
 
 define Package/freshtomato-ui/conffiles

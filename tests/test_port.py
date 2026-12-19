@@ -492,6 +492,49 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
 
+    def test_nfs_exports_write_nfsd_shares(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save({"nfs_enable": "1", "nfs_enable_v2": "0",
+                          "nfs_exports": "/mnt/media<192.168.1.0/24<rw<sync<subtree_check<no_root_squash"})
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set nfsd.global=nfsd", script)
+            self.assertIn("set nfsd.global.enabled='1'", script)
+            self.assertIn("set nfsd.ft_nfs_0=share", script)
+            self.assertIn("set nfsd.ft_nfs_0.path='/mnt/media'", script)
+            self.assertIn("add_list nfsd.ft_nfs_0.clients='192.168.1.0/24'", script)
+            self.assertIn("add_list nfsd.ft_nfs_0.options='rw'", script)
+            self.assertIn("add_list nfsd.ft_nfs_0.options='no_root_squash'", script)
+
+    def test_nfs_rejects_bad_clients_and_options(self):
+        for row in ("/mnt/media<not-an-ip<rw<sync<subtree_check<",
+                    "/mnt/media<192.168.1.0/24<rw<sync<subtree_check<wildcard",
+                    "relative/path<192.168.1.0/24<rw<sync<subtree_check<"):
+            with self.assertRaises(ValueError):
+                self.backend.save({"nfs_enable": "1", "nfs_enable_v2": "0", "nfs_exports": row})
+            self.assertFalse(self.uci.calls)
+
+    def test_nfs_rejects_manual_shares(self):
+        self.uci.config["nfsd"] = {"manual": {".type": "share", "path": "/srv", "clients": ["*"]}}
+        with self.assertRaises(Unsupported):
+            self.backend.save({"nfs_enable": "1", "nfs_enable_v2": "0",
+                               "nfs_exports": "/mnt/media<192.168.1.0/24<rw<sync<subtree_check<"})
+        self.assertFalse(self.uci.calls)
+
+    def test_nfs_state_is_exported_back_to_the_page(self):
+        self.uci.config["nfsd"] = {
+            "global": {".type": "nfsd", "enabled": "1"},
+            "ft_nfs_0": {".type": "share", "path": "/mnt/media", "clients": ["192.168.1.0/24"],
+                         "options": ["rw", "sync", "no_subtree_check"]}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["nfs_enable"], "1")
+        self.assertEqual(nv["nfs_exports"], "/mnt/media<192.168.1.0/24<rw<sync<no_subtree_check<")
+
+
     def test_qos_writes_class_rules_and_script(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
