@@ -19,7 +19,6 @@ define Package/freshtomato-ui
 	+PACKAGE_miniupnpd-iptables:miniupnpd-iptables \
 	+PACKAGE_samba4-server:samba4-server \
 	+PACKAGE_minidlna:minidlna \
-	+PACKAGE_sqm-scripts:sqm-scripts
 endef
 
 define Package/freshtomato-ui/conffiles
@@ -42,6 +41,7 @@ define Package/freshtomato-ui/install
 	$(INSTALL_DATA) ./files/port.js $(1)/usr/lib/freshtomato/
 	$(INSTALL_DATA) ./files/zh-cn.js $(1)/usr/lib/freshtomato/
 	$(INSTALL_DATA) ./files/adblock.sh.in $(1)/usr/lib/freshtomato/
+	$(INSTALL_DATA) ./files/qos.sh.in $(1)/usr/lib/freshtomato/
 	$(CP) ./upstream-www/. $(1)/usr/share/freshtomato/www/
 	$(INSTALL_DATA) ./upstream.json $(1)/usr/share/freshtomato/
 	$(INSTALL_DATA) ./upstream-license.md $(1)/usr/share/freshtomato/

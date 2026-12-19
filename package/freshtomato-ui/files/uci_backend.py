@@ -159,6 +159,12 @@ SAMBA_FIELDS = {"smbd_enable", "smbd_user", "smbd_passwd", "smbd_protocol", "smb
                 "smbd_cpage", "smbd_custom", "smbd_autoshare", "smbd_master", "smbd_wins",
                 "smbd_ifnames", "smbd_shares", "gro_disable"}
 SAMBA_SECTION = "ft_share_"
+QOS_PAGE_FIELDS = {"qos_enable", "qos_mode", "qos_ack", "qos_syn", "qos_fin", "qos_rst", "qos_icmp",
+                  "qos_udp", "qos_classify", "qos_stats", "qos_default", "qos_pfifo", "qos_reset",
+                  "qos_classnames", "qos_orates", "qos_irates", "qos_orules", "qos_cake_prio_mode",
+                  "qos_cake_wash", "ne_vegas", "ne_valpha", "ne_vbeta", "ne_vgamma",
+                  "wan_qos_obw", "wan_qos_ibw", "wan_qos_encap", "wan_qos_overhead"}
+QOS_SCRIPT_PATH = "etc/freshtomato/qos.sh"
 MEDIA_FIELDS = {"ms_enable", "ms_ifname", "ms_dirs", "ms_dbdir", "ms_tivo", "ms_stdlna", "ms_sas",
                "ms_autoscan", "ms_custom", "ms_port"}
 MEDIA_SECTION = "ft_minidlna"
@@ -363,6 +369,81 @@ def restore_config(root, archive_bytes):
         atomic_write(target, data, 0o600)
         written.append(name)
     return written
+
+
+def qos_script(state):
+    """Render the HTB + fwmark QoS script from validated state."""
+    template = (Path(__file__).resolve().parent / "qos.sh.in").read_text(encoding="utf-8")
+    classes = state["classes"]
+    default_mark = str(int(state["default"]) + 1)
+    lines = []
+    for index, (rate, ceil) in enumerate(classes, start=1):
+        rate_kbit = max(int(round(state["obw"] * rate / 100.0)), 1) if rate else 1
+        ceil_kbit = max(int(round(state["obw"] * ceil / 100.0)), rate_kbit) if ceil else rate_kbit
+        lines.append('tc class add dev "$WAN_IF" parent 1:1 classid 1:%d htb rate %dkbit ceil %dkbit prio %d'
+                     % (index, rate_kbit, ceil_kbit, index))
+        rate_i = max(int(round(state["ibw"] * rate / 100.0)), 1) if rate else 1
+        ceil_i = max(int(round(state["ibw"] * ceil / 100.0)), rate_i) if ceil else rate_i
+        lines.append('tc class add dev "$IFB" parent 2:1 classid 2:%d htb rate %dkbit ceil %dkbit prio %d'
+                     % (index, rate_i, ceil_i, index))
+    leaves = []
+    with_leaf = state.get("leaf", "sfq")
+    for index in range(1, QOS_CLASSES + 1):
+        if with_leaf == "pfifo":
+            leaves.append('tc qdisc add dev "$WAN_IF" parent 1:%d handle %d: pfifo' % (index, 100 + index))
+            leaves.append('tc qdisc add dev "$IFB" parent 2:%d handle %d: pfifo' % (index, 200 + index))
+        else:
+            leaves.append('tc qdisc add dev "$WAN_IF" parent 1:%d handle %d: sfq perturb 10' % (index, 100 + index))
+            leaves.append('tc qdisc add dev "$IFB" parent 2:%d handle %d: sfq perturb 10' % (index, 200 + index))
+    filters = []
+    matches = []
+    for mark in range(1, QOS_CLASSES + 1):
+        filters.append('tc filter add dev "$WAN_IF" parent 1: protocol ip handle %d fw flowid 1:%d' % (mark, mark))
+        filters.append('tc filter add dev "$IFB" parent 2: protocol ip handle %d fw flowid 2:%d' % (mark, mark))
+    for rule in state["rules"]:
+        mark = str(int(rule["cls"]) + 1)
+        pieces = []
+        if rule["addr_type"] == "1":
+            pieces += ["-d", rule["addr"]]
+        elif rule["addr_type"] == "2":
+            pieces += ["-s", rule["addr"]]
+        elif rule["addr_type"] == "3":
+            pieces += ["-m", "mac", "--mac-source", rule["addr"]]
+        if rule["proto"] == "tcp":
+            pieces += ["-p", "tcp"]
+        elif rule["proto"] == "udp":
+            pieces += ["-p", "udp"]
+        elif rule["proto"] not in {"", "any"}:
+            pieces += ["-p", rule["proto"]]
+        if rule["ports"]:
+            target = {"d": "dport", "s": "sport", "x": "dport"}[rule["direction"]]
+            pieces += ["--" + target, rule["ports"].replace("-", ":")]
+        if rule["dscp"]:
+            pieces += ["--dscp", rule["dscp"]]
+        matches.append("iptables -t mangle -A FTQOS " + " ".join(pieces) + " -j MARK --set-mark " + mark)
+    if not matches:
+        matches = [":"]
+    flags = []
+    if state["ack"]:
+        flags.append('iptables -t mangle -A FTQOS -p tcp --tcp-flags ACK ACK -m length --length :128 -j MARK --set-mark 1')
+    if state["syn"]:
+        flags.append('iptables -t mangle -A FTQOS -p tcp --tcp-flags SYN SYN -j MARK --set-mark 1')
+    if state["fin"]:
+        flags.append('iptables -t mangle -A FTQOS -p tcp --tcp-flags FIN FIN -j MARK --set-mark 1')
+    if state["rst"]:
+        flags.append('iptables -t mangle -A FTQOS -p tcp --tcp-flags RST RST -j MARK --set-mark 1')
+    if state["icmp"]:
+        flags.append('iptables -t mangle -A FTQOS -p icmp -j MARK --set-mark 1')
+    return (template.replace("__WAN__", state["wan"])
+                    .replace("__OBW__", str(state["obw"]))
+                    .replace("__IBW__", str(state["ibw"]))
+                    .replace("__DEFAULT__", str(int(state["default"])))
+                    .replace("__DEF_MARK__", default_mark)
+                    .replace("__CLASSES__", "\n".join(lines))
+                    .replace("__LEAVES__", "\n".join(leaves))
+                    .replace("__RULES__", "\n".join(matches + flags))
+                    .replace("__MATCHES__", "\n".join(flags))
+                    .replace("__FILTERS__", "\n".join(filters)))
 
 
 def _sh(value):
@@ -999,6 +1080,32 @@ class Backend:
             nv["ipv6_isp_gw"] = scalar(wan6.get("ip6gw", ""))
         else:
             nv["ipv6_service"] = ""
+        qos = self.config.get("freshtomato", {}).get("qos", {})
+        if qos:
+            nv.update({"qos_enable": scalar(qos.get("enabled", "0")) or "0",
+                       "qos_mode": "1",
+                       "qos_classnames": scalar(qos.get("classnames", "")),
+                       "qos_orates": scalar(qos.get("orates", "")),
+                       "qos_irates": scalar(qos.get("irates", "")),
+                       "qos_default": scalar(qos.get("default_class", "8")) or "8",
+                       "qos_pfifo": scalar(qos.get("leaf", "3")) or "3",
+                       "qos_reset": "1", "qos_ack": "0", "qos_syn": "0", "qos_fin": "0",
+                       "qos_rst": "0", "qos_icmp": "0", "qos_udp": "0", "qos_classify": "1",
+                       "qos_stats": "0", "qos_orules": "", "qos_cake_prio_mode": "0",
+                       "qos_cake_wash": "0", "ne_vegas": "0", "ne_valpha": "1",
+                       "ne_vbeta": "3", "ne_vgamma": "1",
+                       "wan_qos_obw": scalar(qos.get("obw", "700")) or "700",
+                       "wan_qos_ibw": scalar(qos.get("ibw", "16000")) or "16000",
+                       "wan_qos_encap": "0", "wan_qos_overhead": "0"})
+        else:
+            nv.update({"qos_enable": "0", "qos_mode": "1", "qos_classnames": "", "qos_orates": "",
+                       "qos_irates": "", "qos_default": "8", "qos_pfifo": "3", "qos_reset": "1",
+                       "qos_ack": "0", "qos_syn": "0", "qos_fin": "0", "qos_rst": "0",
+                       "qos_icmp": "0", "qos_udp": "0", "qos_classify": "1", "qos_stats": "0",
+                       "qos_orules": "", "qos_cake_prio_mode": "0", "qos_cake_wash": "0",
+                       "ne_vegas": "0", "ne_valpha": "1", "ne_vbeta": "3", "ne_vgamma": "1",
+                       "wan_qos_obw": "700", "wan_qos_ibw": "16000", "wan_qos_encap": "0",
+                       "wan_qos_overhead": "0"})
         media = {}
         if self.config.get("minidlna"):
             media_name = self.first("minidlna", "minidlna")
@@ -1231,7 +1338,7 @@ class Backend:
                       "wan_gateway", "wan_dns", "wan_dns_auto", "wan_mtu", "wan_mtu_enable",
                       "wan_ppp_username", "wan_ppp_passwd", "wan_ppp_service", "lan_ipaddr", "lan_netmask",
                       "lan_proto", "dhcpd_startip", "dhcpd_endip", "dhcp_lease", "ntp_server", "tm_tz", "tm_sel",
-                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS | MEDIA_FIELDS
+                      "dhcpd_static", "dhcpd_slt", "portforward", "tm_dst", "ntp_updates", "ntpd_enable"} | SCHEDULE_FIELDS | DMZ_FIELDS | UPNP_FIELDS | DDNS_FIELDS | ROUTE_FIELDS | SCRIPT_FIELDS | LOG_FIELDS | MAC_FIELDS | SAMBA_FIELDS | IPV6_FIELDS | RRULE_FIELDS | FW_FIELDS | BWL_FIELDS | CT_FIELDS | ADBLOCK_FIELDS | ACCESS_FIELDS | MEDIA_FIELDS | QOS_PAGE_FIELDS
             unknown = sorted(set(changes) - simple)
             if unknown:
                 raise Unsupported("这些配置项尚未接通 OpenWrt，未保存任何更改：" + ", ".join(unknown))
@@ -1701,6 +1808,38 @@ class Backend:
                     setopt("dhcp", "lan", "dhcpv6", "server" if lan_flag else "disabled")
                     setopt("dhcp", "lan", "ndp", "relay" if lan_flag else "disabled")
                     packages.add("dhcp")
+            if QOS_PAGE_FIELDS & changes.keys():
+                from qos_rules import qos_state, render_qos
+                wan_device = self.get("network", "wan", "device", "") or (
+                    self.interface_status("wan").get("l3_device") or "eth1")
+                state = qos_state(nv, wan_device)
+                if "qos" not in self.config.get("freshtomato", {}):
+                    commands.append("set freshtomato.qos=qos")
+                    packages.add("freshtomato")
+                setopt("freshtomato", "qos", "enabled", str(state["enabled"]))
+                setopt("freshtomato", "qos", "obw", str(state["obw"]))
+                setopt("freshtomato", "qos", "ibw", str(state["ibw"]))
+                setopt("freshtomato", "qos", "classnames", state["classnames"])
+                setopt("freshtomato", "qos", "orates", state["orates"])
+                setopt("freshtomato", "qos", "irates", state["irates"])
+                setopt("freshtomato", "qos", "default_class", str(state["default"]))
+                setopt("freshtomato", "qos", "leaf", "3" if state["leaf"] == "pfifo" else "0")
+                script_path = self.root / QOS_SCRIPT_PATH
+                script_path.parent.mkdir(parents=True, exist_ok=True)
+                body = render_qos(state) if state["enabled"] else ""
+                if body:
+                    data = body.encode("utf-8")
+                    if not script_path.exists() or script_path.read_bytes() != data:
+                        atomic_write(script_path, data, 0o755)
+                    elif os.name != "nt":
+                        os.chmod(script_path, 0o755)
+                elif script_path.exists():
+                    script_path.unlink()
+                if os.name != "nt" and state["enabled"] and Path("/etc/freshtomato/qos.sh").exists():
+                    try:
+                        run(["/etc/freshtomato/qos.sh"], timeout=60)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
             if MEDIA_FIELDS & changes.keys():
                 enabled = int(integer(nv.get("ms_enable", "0") or "0", 0, 1))
                 for field, label in (("ms_tivo", "TiVo 支持"), ("ms_stdlna", "严格 DLNA")):

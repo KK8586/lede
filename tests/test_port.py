@@ -36,6 +36,20 @@ class RecordingUci:
         self.calls.append((commands, packages))
 
 
+QOS_FORM = {"qos_enable": "1", "qos_mode": "1", "qos_ack": "0", "qos_syn": "1",
+            "qos_fin": "1", "qos_rst": "1", "qos_icmp": "1", "qos_udp": "0",
+            "qos_classify": "1", "qos_stats": "0", "qos_default": "8", "qos_pfifo": "3",
+            "qos_reset": "1",
+            "qos_classnames": "Service VOIP/Game Remote WWW Media HTTPS/Msgr Mail FileXfer P2P/Bulk Crawl",
+            "qos_orates": "5-100,5-30,5-100,5-70,5-70,5-70,5-70,5-100,5-30,1-1",
+            "qos_irates": "5-100,2-20,5-100,10-90,20-90,5-90,5-70,5-100,5-30,1-1",
+            "qos_orules": "0<<-1<d<53<0<<0:10<<0<DNS",
+            "qos_cake_prio_mode": "0", "qos_cake_wash": "0", "ne_vegas": "0",
+            "ne_valpha": "1", "ne_vbeta": "3", "ne_vgamma": "1",
+            "wan_qos_obw": "700", "wan_qos_ibw": "16000", "wan_qos_encap": "0",
+            "wan_qos_overhead": "0"}
+
+
 class ConfigurationTests(unittest.TestCase):
     def setUp(self):
         self.uci = RecordingUci()
@@ -60,7 +74,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_unknown_setting_aborts_entire_transaction(self):
         with self.assertRaises(Unsupported):
-            self.backend.save({"router_name": "valid", "qos_enable": "1"})
+            self.backend.save({"router_name": "valid", "not_a_real_field": "1"})
         self.assertFalse(self.uci.calls)
 
     def test_command_injection_is_rejected_before_uci(self):
@@ -477,6 +491,62 @@ class ConfigurationTests(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(data))
             with self.assertRaises(Unsupported):
                 restore_config(Path(temp), bad.getvalue())
+
+    def test_qos_writes_class_rules_and_script(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uci = RecordingUci()
+            backend = Backend(uci=uci, root=root)
+            backend.interface_status = lambda name: {}
+            backend.save(QOS_FORM)
+            script = "\n".join(uci.calls[-1][0])
+            self.assertIn("set freshtomato.qos=qos", script)
+            self.assertIn("set freshtomato.qos.enabled='1'", script)
+            self.assertIn("set freshtomato.qos.default_class='8'", script)
+            sh = (root / "etc/freshtomato/qos.sh").read_text(encoding="utf-8")
+            self.assertIn("htb rate", sh)
+            self.assertIn("--dport 53", sh)
+            self.assertIn("--dport 53", sh)
+
+    def test_qos_rejects_cake_and_unported_options(self):
+        for field in ("qos_stats", "ne_vegas", "wan_qos_encap", "wan_qos_overhead"):
+            payload = dict(QOS_FORM)
+            payload[field] = "1"
+            with self.assertRaises(ValueError):
+                self.backend.save(payload)
+            self.assertFalse(self.uci.calls)
+        with self.assertRaises(ValueError):
+            self.backend.save(dict(QOS_FORM, qos_mode="2"))
+        self.assertFalse(self.uci.calls)
+
+    def test_qos_validates_percentages(self):
+        for broken in ("60-100,60-100,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0",
+                       "5-3,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0",
+                       "5-10,5-10"):
+            with self.assertRaises(ValueError):
+                self.backend.save(dict(QOS_FORM, qos_orates=broken))
+            self.assertFalse(self.uci.calls)
+
+    def test_qos_rejects_unported_rule_features(self):
+        for rule in ("0<<-1<d<53<1<<0:10<<0<DNS",
+                     "0<<-1<d<53<0<http<<0<DNS"):
+            with self.assertRaises(ValueError):
+                self.backend.save(dict(QOS_FORM, qos_orules=rule))
+            self.assertFalse(self.uci.calls)
+
+    def test_qos_state_is_exported_back_to_the_page(self):
+        self.uci.config["freshtomato"] = {"qos": {
+            ".type": "qos", "enabled": "1", "obw": "700", "ibw": "16000",
+            "classnames": "Service VOIP/Game Remote WWW Media HTTPS/Msgr Mail FileXfer P2P/Bulk Crawl",
+            "orates": "5-100,5-30,5-100,5-70,5-70,5-70,5-70,5-100,5-30,1-1",
+            "irates": "5-100,2-20,5-100,10-90,20-90,5-90,5-70,5-100,5-30,1-1",
+            "default_class": "8", "leaf": "3"}}
+        self.backend.refresh()
+        nv = self.backend.nvram()
+        self.assertEqual(nv["qos_enable"], "1")
+        self.assertEqual(nv["qos_default"], "8")
+        self.assertEqual(nv["wan_qos_obw"], "700")
+
 
     def test_media_server_writes_minidlna(self):
         import tempfile as _tempfile

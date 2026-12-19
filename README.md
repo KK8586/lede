@@ -33,6 +33,7 @@
 | IPv6 | 支持“DHCPv6 带前缀委派”和“静态 IPv6”：写入 `network.wan6`（`dhcpv6`/`static`、`reqprefix`、`ip6addr`/`ip6gw`、`dns`）与 LAN 的 RA/DHCPv6/NDP 开关；6to4、6in4、6rd、6rd-pd、手动配置、自定义 DUID/IA、仅请求 PD 等仍拒绝 |
 | 访问限制 | 每个 `rruleN` 拆成多条 `firewall` rule（`ft_rrule_K_N`，`src lan`、`dest wan`、`REJECT`），按 MAC/IP 目标与协议/端口生成，时间窗用 `start_time`/`stop_time`，跨午夜拆成两段；HTTP 关键字、ActiveX/Flash/Java、IPP2P/Layer7 与排除列表拒绝保存 |
 | 配置备份下载 | 登录后访问 `/cfg/<名称>` 或 `/config-backup.tar.gz` 下载 `/etc/config` 与 `/etc/freshtomato` 的 gzip 包；只读预览拒绝导出。备份包的恢复尚未接通（页面仍为只读） |
+| QoS | 只实现 HTB 模式：10 个优先级类的出/入百分比写入 `freshtomato.qos`，并生成 `/etc/freshtomato/qos.sh`（WAN 出口 HTB + `ifb-qos` 入口镜像 + `FTQOS` 标记链）。分类规则支持地址/协议/端口/DSCP/类，叶子队列支持 sfq/pfifo/codel/fq_codel；CAKE 模式、每连接统计、TCP Vegas、IPP2P、Layer7、ATM/PTM 封装与链路开销拒绝。按转移字节分类被忽略 |
 | 媒体服务器 | 目录表写入 `/etc/config/minidlna` 的 `media_dir`（`类型,路径`，类型为 A/V/P/PV），并写 `enabled`、`port`、`interface`、`db_dir`、`inotify`；TiVo、严格 DLNA、自定义配置仍拒绝。需要 `minidlna` |
 | IP 流量实时 | `/update.cgi?exec=iptmon` 读取 `/proc/net/nf_conntrack`，按 LAN 地址聚合字节数，返回 `iptmon={地址:{rx:下载字节,tx:上传字节}}`，供原版实时页面绘制曲线；历史页与按连接明细仍依赖 Tomato 的 cstats 文件格式，尚未实现 |
 | 管理访问 | `https_enable` 必须保持开启（禁止关闭 HTTPS 管理入口），`http_enable` 可开关；HTTP/HTTPS 端口写入 `/etc/config/freshtomato` 的 `ui` 节且不能相同。SSH 开关、端口、密码认证与远程（Interface wan）写入 `/etc/config/dropbear` 并重启 dropbear。SSH 端口转发、MOTD、telnet、IPv6 监听、JFFS 卸载、Web 脚本、远程升级仍拒绝 |
